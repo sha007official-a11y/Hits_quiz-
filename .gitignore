@@ -20,4 +20,5 @@ temp/
 *.sqlite3
 .vercel
 .pglite*
+
 .neon
