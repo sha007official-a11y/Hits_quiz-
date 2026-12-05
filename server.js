@@ -4,8 +4,8 @@ const crypto = require('crypto');
 const path = require('path');
 const express = require('express');
 const session = require('express-session');
-const { closeDatabase } = require('./config/database');
-const { SQLiteSessionStore } = require('./config/sessionStore');
+const { initializeDatabase, closeDatabase } = require('./config/database');
+const { createPostgresSessionStore } = require('./config/sessionStore');
 const {
   initializeAdminAccount,
   getAdminById,
@@ -48,17 +48,29 @@ if (!sessionSecret) {
   );
 }
 
-// Initialize initial admin account, pending student credentials, and any missing evaluation records
-initializeAdminAccount();
-initializeMissingStudentCredentials();
-backfillMissingResultsTx();
+// Lazy idempotent cold-start initializer (safe for both standalone Node and Vercel serverless)
+let appInitPromise = null;
+function ensureAppInitialized() {
+  if (!appInitPromise) {
+    appInitPromise = (async () => {
+      await initializeDatabase();
+      await initializeAdminAccount();
+      await initializeMissingStudentCredentials();
+      await backfillMissingResultsTx();
+    })().catch((err) => {
+      appInitPromise = null;
+      throw err;
+    });
+  }
+  return appInitPromise;
+}
 
 if (isProduction) {
   // Trust reverse proxy when running behind HTTPS termination in production
   app.set('trust proxy', 1);
-  if (!process.env.DB_PATH) {
+  if (!process.env.DATABASE_URL && process.env.USE_PGLITE !== 'true') {
     console.warn(
-      'DB_PATH is not explicitly set in production. Configure DB_PATH on a mounted persistent disk so SQLite data is not lost on redeploy.'
+      'DATABASE_URL is not set in production. Configure Neon PostgreSQL DATABASE_URL in environment variables.'
     );
   }
 }
@@ -74,12 +86,22 @@ app.use((req, res, next) => {
   return next();
 });
 
-// Request body parsing
-app.use(express.json({ limit: '1mb' }));
-app.use(express.urlencoded({ extended: true }));
+// Ensure PostgreSQL schema and initial seed data exist before sessions or routes run
+app.use(async (req, res, next) => {
+  try {
+    await ensureAppInitialized();
+    return next();
+  } catch (err) {
+    return next(err);
+  }
+});
 
-// Server-side session configuration
-const sessionStore = new SQLiteSessionStore({ ttlMs: 1000 * 60 * 60 * 2 });
+// Request body parsing
+app.use(express.json({ limit: '4mb' }));
+app.use(express.urlencoded({ extended: true, limit: '4mb' }));
+
+// Server-side PostgreSQL session configuration
+const sessionStore = createPostgresSessionStore({ ttlMs: 1000 * 60 * 60 * 2 });
 app.use(
   session({
     name: 'hits.sid',
@@ -96,20 +118,24 @@ app.use(
   })
 );
 
-function requireAdminPageSession(req, res, next) {
-  if (!req.session || !req.session.admin || !req.session.admin.id) {
-    return res.redirect('/admin-login.html');
-  }
+async function requireAdminPageSession(req, res, next) {
+  try {
+    if (!req.session || !req.session.admin || !req.session.admin.id) {
+      return res.redirect('/admin-login.html');
+    }
 
-  const admin = getAdminById(req.session.admin.id);
-  if (!admin) {
-    return req.session.destroy(() => {
-      res.redirect('/admin-login.html');
-    });
-  }
+    const admin = await getAdminById(req.session.admin.id);
+    if (!admin) {
+      return req.session.destroy(() => {
+        res.redirect('/admin-login.html');
+      });
+    }
 
-  req.admin = admin;
-  return next();
+    req.admin = admin;
+    return next();
+  } catch (err) {
+    return next(err);
+  }
 }
 
 // Server-side protected admin page routes (checked before static file serving)
@@ -121,20 +147,24 @@ app.get(
   }
 );
 
-function requireStudentPageSession(req, res, next) {
-  if (!req.session || !req.session.student || !req.session.student.id) {
-    return res.redirect('/student-login.html');
-  }
+async function requireStudentPageSession(req, res, next) {
+  try {
+    if (!req.session || !req.session.student || !req.session.student.id) {
+      return res.redirect('/student-login.html');
+    }
 
-  const student = getSafeStudentById(req.session.student.id);
-  if (!student) {
-    return req.session.destroy(() => {
-      res.redirect('/student-login.html');
-    });
-  }
+    const student = await getSafeStudentById(req.session.student.id);
+    if (!student) {
+      return req.session.destroy(() => {
+        res.redirect('/student-login.html');
+      });
+    }
 
-  req.student = student;
-  return next();
+    req.student = student;
+    return next();
+  } catch (err) {
+    return next(err);
+  }
 }
 
 function requireStudentPagePasswordUpdated(req, res, next) {
@@ -223,27 +253,52 @@ app.get('/student/login', (req, res) => {
 // Centralized error handling middleware
 app.use(errorHandler);
 
-const server = app.listen(PORT, HOST, () => {
-  console.log(`HITS Secure Quiz Portal server running on http://${HOST}:${PORT}`);
-});
+let server = null;
 
-server.on('error', (err) => {
-  if (err.code === 'EADDRINUSE') {
-    console.error(`Port ${PORT} is already in use. Set a different PORT environment variable and retry.`);
-  } else {
-    console.error('Server error:', err.message);
+async function startServer() {
+  await ensureAppInitialized();
+  server = app.listen(PORT, HOST, () => {
+    console.log(`HITS Secure Quiz Portal server running on http://${HOST}:${PORT}`);
+  });
+
+  server.on('error', async (err) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(`Port ${PORT} is already in use. Set a different PORT environment variable and retry.`);
+    } else {
+      console.error('Server error:', err.message);
+    }
+    await closeDatabase().catch(() => {});
+    process.exit(1);
+  });
+
+  return server;
+}
+
+async function shutdown() {
+  if (server) {
+    await new Promise((resolve) => server.close(resolve));
+    server = null;
   }
-  closeDatabase();
-  process.exit(1);
-});
+  await closeDatabase().catch(() => {});
+}
 
-function shutdown() {
-  server.close(() => {
-    closeDatabase();
+if (require.main === module) {
+  startServer().catch(async (err) => {
+    console.error('Failed to start server:', err);
+    await closeDatabase().catch(() => {});
+    process.exit(1);
+  });
+
+  process.on('SIGINT', () => {
+    shutdown().finally(() => process.exit(0));
+  });
+  process.on('SIGTERM', () => {
+    shutdown().finally(() => process.exit(0));
   });
 }
 
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
-
-module.exports = { app, server, shutdown };
+module.exports = app;
+module.exports.app = app;
+module.exports.ensureAppInitialized = ensureAppInitialized;
+module.exports.startServer = startServer;
+module.exports.shutdown = shutdown;

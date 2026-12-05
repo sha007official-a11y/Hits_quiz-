@@ -2,25 +2,29 @@
 
 A secure online examination portal for **Hindustan Institute of Technology and Science (HITS)** students and faculty.
 
-> **Current Stage:** Phase 4.5 – Admin Results Dashboard (overview metrics distinguishing students vs attempts, quiz results & release controls with `View Results`, student search by name/roll number and status filters, all-option shuffled answer review, violation audit log, and integrated result release/revoke).
+> **Current Stage:** Phase 4.10 – Vercel + Neon PostgreSQL Migration (`feature/vercel-neon-migration` branch: stateless Express serverless handler via `api/index.js`, async `pg` PostgreSQL driver with transactions and `SELECT ... FOR UPDATE` row locking, `connect-pg-simple` session store, PostgreSQL login rate limiting, and in-memory `multer` uploads with `BYTEA` import history retention).
 
 ## Technology Stack
 
 - **Frontend:** HTML, CSS, Vanilla JavaScript
-- **Backend:** Node.js, Express.js, `express-session`, `bcrypt`, `multer`, `csv-parse`, `xlsx`, `pdf-parse`, `mammoth`
-- **Database:** SQLite (`better-sqlite3`)
+- **Backend:** Node.js, Express.js (`api/index.js` + `vercel.json` for Vercel Serverless), `express-session`, `connect-pg-simple`, `bcrypt`, `multer` (memoryStorage), `csv-parse`, `xlsx`, `pdf-parse`, `mammoth`
+- **Database:** PostgreSQL (`pg` + Neon PostgreSQL in production; `@electric-sql/pglite` supported locally in development/test when `USE_PGLITE=true`)
 - **Configuration:** `dotenv`
 
 ## Project Structure
 
 ```text
 Quiz for DevOps/
+├── api/
+│   └── index.js           # Vercel Serverless entry exporting the Express application
 ├── config/
-│   └── database.js        # SQLite connection, PRAGMAs, and schema initialization
-├── database/
-│   └── hits_quiz.db       # SQLite database file (created automatically on startup)
+│   ├── database.js        # PostgreSQL Pool, transaction helper, and schema initialization
+│   └── sessionStore.js    # PostgreSQL express-session store (connect-pg-simple)
 ├── middleware/
-│   └── errorHandler.js    # Centralized API 404 and JSON/server error handling
+│   ├── authMiddleware.js  # Admin and student session authentication guards
+│   ├── errorHandler.js    # Centralized API 404 and JSON/server error handling
+│   ├── rateLimitMiddleware.js # PostgreSQL-backed sliding-window login rate limiter
+│   └── uploadMiddleware.js # 4 MB in-memory multer uploads (Vercel-compatible)
 ├── public/
 │   ├── css/
 │   │   └── style.css      # Mobile-first responsive styles (white & dark blue theme)
@@ -35,14 +39,15 @@ Quiz for DevOps/
 ├── .gitignore
 ├── package.json
 ├── README.md
-└── server.js              # Express application entry point
+├── server.js              # Express application (exports app; listens only when run directly)
+└── vercel.json            # Vercel Node serverless configuration routing traffic via Express
 ```
 
 ## Required Software
 
-- **Node.js** (v18 or later; verified on v24.15.0)
+- **Node.js** (v20 or later; verified on v24.15.0)
 - **npm** (included with Node.js)
-- **SQLite** (bundled via `better-sqlite3`, no separate SQLite server installation required)
+- **PostgreSQL / Neon** (`DATABASE_URL` in production; or set `USE_PGLITE=true` locally in development/test)
 
 ## Installation & Setup
 
@@ -70,14 +75,15 @@ Default environment variables:
 
 - `PORT=5000`
 - `NODE_ENV=development`
-- `DB_PATH=./database/hits_quiz.db`
+- `DATABASE_URL=postgresql://USER:PASSWORD@HOST/DATABASE?sslmode=require`
+- `USE_PGLITE=true` *(optional local dev/test only without an external PostgreSQL server)*
 - `SESSION_SECRET=replace_with_a_secure_random_secret`
-- `ADMIN_USERNAME=your_admin_username`
-- `ADMIN_PASSWORD=replace_with_a_strong_admin_password`
+- `ADMIN_USERNAME=replace_with_admin_username`
+- `ADMIN_PASSWORD=replace_with_strong_admin_password`
 
-> **Admin Account Initialization:** On server startup, if `ADMIN_USERNAME` and `ADMIN_PASSWORD` are set in `.env` and that username does not exist in the `admins` table yet, the server hashes the password with `bcrypt` and creates the initial admin account automatically.
+> **Admin Account Initialization:** On cold-start initialization, if `ADMIN_USERNAME` and `ADMIN_PASSWORD` are set in environment variables and that username does not exist in `admins` yet, the server hashes the password with `bcrypt` and creates the initial admin account automatically.
 >
-> **Production HTTPS Requirement:** When `NODE_ENV=production`, session cookies are configured with `secure: true` (and `trust proxy` enabled), so the application must be served over HTTPS. Keep `.env` and `database/*.db` out of version control (already listed in `.gitignore`).
+> **Production HTTPS Requirement:** When `NODE_ENV=production`, session cookies are configured with `secure: true` (`trust proxy` enabled for Vercel HTTPS), and all traffic routes through `api/index.js` so Express enforces server-side page authentication before serving protected `.html` views. Keep `.env` and local SQLite backups out of version control (already listed in `.gitignore`).
 
 ### 3. Start the Server
 

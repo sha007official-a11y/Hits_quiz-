@@ -23,9 +23,9 @@ const router = express.Router();
 router.use(requireStudentAuth);
 router.use(requireStudentPasswordUpdated);
 
-router.get('/quizzes', (req, res, next) => {
+router.get('/quizzes', async (req, res, next) => {
   try {
-    const quizzes = listPublishedQuizzesForStudent(req.student.id);
+    const quizzes = await listPublishedQuizzesForStudent(req.student.id);
     return res.status(200).json({
       status: 'ok',
       quizzes,
@@ -35,9 +35,9 @@ router.get('/quizzes', (req, res, next) => {
   }
 });
 
-router.get('/quizzes/:quizId', (req, res, next) => {
+router.get('/quizzes/:quizId', async (req, res, next) => {
   try {
-    const data = getQuizDetailsForStudent(req.student.id, req.params.quizId);
+    const data = await getQuizDetailsForStudent(req.student.id, req.params.quizId);
     return res.status(200).json({
       status: 'ok',
       ...data,
@@ -47,9 +47,9 @@ router.get('/quizzes/:quizId', (req, res, next) => {
   }
 });
 
-router.post('/quizzes/:quizId/start', (req, res, next) => {
+router.post('/quizzes/:quizId/start', async (req, res, next) => {
   try {
-    const result = startOrResumeQuizAttempt(req.student.id, req.params.quizId);
+    const result = await startOrResumeQuizAttempt(req.student.id, req.params.quizId);
     return res.status(result.statusCode).json({
       status: 'ok',
       autoSubmitted: result.autoSubmitted,
@@ -60,9 +60,9 @@ router.post('/quizzes/:quizId/start', (req, res, next) => {
   }
 });
 
-router.get('/attempts/:attemptId', (req, res, next) => {
+router.get('/attempts/:attemptId', async (req, res, next) => {
   try {
-    const attempt = getAttemptStateForStudent(
+    const attempt = await getAttemptStateForStudent(
       req.student.id,
       req.params.attemptId
     );
@@ -75,9 +75,9 @@ router.get('/attempts/:attemptId', (req, res, next) => {
   }
 });
 
-router.get('/attempts/:attemptId/questions', (req, res, next) => {
+router.get('/attempts/:attemptId/questions', async (req, res, next) => {
   try {
-    const data = getAssignedQuestionsForAttempt(
+    const data = await getAssignedQuestionsForAttempt(
       req.student.id,
       req.params.attemptId
     );
@@ -90,13 +90,13 @@ router.get('/attempts/:attemptId/questions', (req, res, next) => {
   }
 });
 
-router.post('/attempts/:attemptId/answer', (req, res, next) => {
+router.post('/attempts/:attemptId/answer', async (req, res, next) => {
   try {
     const questionId = req.body ? req.body.question_id : null;
     const selectedAnswer = req.body
       ? req.body.selected_answer ?? req.body.selected_option_id
       : null;
-    const saved = saveStudentAnswer(
+    const saved = await saveStudentAnswer(
       req.student.id,
       req.params.attemptId,
       questionId,
@@ -111,10 +111,10 @@ router.post('/attempts/:attemptId/answer', (req, res, next) => {
   }
 });
 
-router.post('/attempts/:attemptId/submit', (req, res, next) => {
+router.post('/attempts/:attemptId/submit', async (req, res, next) => {
   try {
     const answers = req.body && Array.isArray(req.body.answers) ? req.body.answers : [];
-    const result = submitStudentAttempt(
+    const result = await submitStudentAttempt(
       req.student.id,
       req.params.attemptId,
       answers
@@ -132,9 +132,9 @@ router.post('/attempts/:attemptId/submit', (req, res, next) => {
   }
 });
 
-router.post('/attempts/:attemptId/violation', (req, res, next) => {
+router.post('/attempts/:attemptId/violation', async (req, res, next) => {
   try {
-    const outcome = recordAttemptViolation(
+    const outcome = await recordAttemptViolation(
       req.student.id,
       req.params.attemptId,
       req.body || {}
@@ -148,9 +148,9 @@ router.post('/attempts/:attemptId/violation', (req, res, next) => {
   }
 });
 
-router.get('/results', (req, res, next) => {
+router.get('/results', async (req, res, next) => {
   try {
-    const results = listResultsForStudent(req.student.id);
+    const results = await listResultsForStudent(req.student.id);
     return res.status(200).json({
       status: 'ok',
       results,
@@ -160,9 +160,9 @@ router.get('/results', (req, res, next) => {
   }
 });
 
-router.get('/results/:attemptId', (req, res, next) => {
+router.get('/results/:attemptId', async (req, res, next) => {
   try {
-    const data = getStudentResultDetails(req.student.id, req.params.attemptId);
+    const data = await getStudentResultDetails(req.student.id, req.params.attemptId);
     return res.status(200).json({
       status: 'ok',
       ...data,
@@ -172,9 +172,9 @@ router.get('/results/:attemptId', (req, res, next) => {
   }
 });
 
-router.get('/attempts/:attemptId/result', (req, res, next) => {
+router.get('/attempts/:attemptId/result', async (req, res, next) => {
   try {
-    const data = getStudentResultDetails(req.student.id, req.params.attemptId);
+    const data = await getStudentResultDetails(req.student.id, req.params.attemptId);
     return res.status(200).json({
       status: 'ok',
       ...data,

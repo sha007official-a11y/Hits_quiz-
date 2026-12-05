@@ -1,40 +1,13 @@
 const bcrypt = require('bcrypt');
-const { db } = require('../config/database');
+const { queryAll, queryOne, query, withTransaction } = require('../config/database');
 
 const BCRYPT_SALT_ROUNDS = 10;
 const MIN_PASSWORD_LENGTH = 8;
-
-const findStudentByEmailStmt = db.prepare(
-  `SELECT id, roll_number, name, email, password_hash, must_change_password, is_active, created_at
-   FROM students
-   WHERE email = ?`
-);
-
-const findSafeStudentByIdStmt = db.prepare(
-  `SELECT id, roll_number, name, email, must_change_password, created_at
-   FROM students
-   WHERE id = ? AND is_active = 1`
-);
-
-const findStudentPasswordByIdStmt = db.prepare(
-  'SELECT id, password_hash FROM students WHERE id = ? AND is_active = 1'
-);
-
-const findStudentsWithoutPasswordStmt = db.prepare(
-  'SELECT id, name, roll_number FROM students WHERE password_hash IS NULL AND is_active = 1'
-);
-
-const updateStudentPasswordStmt = db.prepare(
-  `UPDATE students
-   SET password_hash = ?, must_change_password = ?
-   WHERE id = ?`
-);
 
 /**
  * Generates an initial temporary password from:
  * - First 4 alphabetic letters of name (preserving case, ignoring spaces/non-letters)
  * - Last 4 digits of roll_number
- * Returns { valid: true, password } or { valid: false, reason }.
  */
 function generateTemporaryPassword(name, rollNumber) {
   const letters = String(name || '').replace(/[^A-Za-z]/g, '');
@@ -68,42 +41,47 @@ function generateTemporaryPassword(name, rollNumber) {
 }
 
 /**
- * Generates and stores a bcrypt hash for any imported students that do not yet
- * have a password_hash (e.g., records imported before Phase 1.5).
- * Never logs plaintext passwords or hashes.
+ * Generates and stores a bcrypt hash for any active imported students that do not yet
+ * have a password_hash. Never logs plaintext passwords or hashes.
  */
-function initializeMissingStudentCredentials() {
-  const pendingStudents = findStudentsWithoutPasswordStmt.all();
+async function initializeMissingStudentCredentials() {
+  const pendingStudents = await queryAll(
+    'SELECT id, name, roll_number FROM students WHERE password_hash IS NULL AND is_active = 1'
+  );
   if (pendingStudents.length === 0) {
     return { initializedCount: 0, skippedCount: 0 };
   }
 
-  let initializedCount = 0;
+  const updates = [];
   let skippedCount = 0;
 
-  const applyUpdates = db.transaction((rows) => {
-    for (const student of rows) {
-      const result = generateTemporaryPassword(student.name, student.roll_number);
-      if (!result.valid) {
-        skippedCount += 1;
-        console.warn(
-          `Skipped credential initialization for student ID ${student.id}: ${result.reason}`
-        );
-        continue;
-      }
-
-      const passwordHash = bcrypt.hashSync(result.password, BCRYPT_SALT_ROUNDS);
-      updateStudentPasswordStmt.run(passwordHash, 1, student.id);
-      initializedCount += 1;
+  for (const student of pendingStudents) {
+    const result = generateTemporaryPassword(student.name, student.roll_number);
+    if (!result.valid) {
+      skippedCount += 1;
+      console.warn(
+        `Skipped credential initialization for student ID ${student.id}: ${result.reason}`
+      );
+      continue;
     }
-  });
 
-  applyUpdates(pendingStudents);
-
-  if (initializedCount > 0) {
-    console.log(`Initialized credentials for ${initializedCount} student record(s).`);
+    const passwordHash = await bcrypt.hash(result.password, BCRYPT_SALT_ROUNDS);
+    updates.push({ id: student.id, passwordHash });
   }
-  return { initializedCount, skippedCount };
+
+  if (updates.length > 0) {
+    await withTransaction(async (client) => {
+      for (const u of updates) {
+        await client.query(
+          'UPDATE students SET password_hash = $1, must_change_password = 1 WHERE id = $2',
+          [u.passwordHash, u.id]
+        );
+      }
+    });
+    console.log(`Initialized credentials for ${updates.length} student record(s).`);
+  }
+
+  return { initializedCount: updates.length, skippedCount };
 }
 
 function formatSafeStudent(row) {
@@ -116,7 +94,7 @@ function formatSafeStudent(row) {
 }
 
 /**
- * Authenticates a student by college email and password using bcrypt.
+ * Authenticates an active student by college email and password using bcrypt.
  */
 async function authenticateStudent(email, password) {
   const normalizedEmail = typeof email === 'string' ? email.trim() : '';
@@ -126,12 +104,16 @@ async function authenticateStudent(email, password) {
     return { ok: false, reason: 'missing_fields' };
   }
 
-  const student = findStudentByEmailStmt.get(normalizedEmail);
+  const student = await queryOne(
+    `SELECT id, roll_number, name, email, password_hash, must_change_password, is_active, created_at
+     FROM students
+     WHERE LOWER(email) = LOWER($1)`,
+    [normalizedEmail]
+  );
   if (!student || student.is_active === 0) {
     return { ok: false, reason: 'not_registered' };
   }
 
-  // Do not reveal whether password_hash exists
   if (!student.password_hash) {
     return { ok: false, reason: 'invalid_password' };
   }
@@ -148,8 +130,13 @@ async function authenticateStudent(email, password) {
   };
 }
 
-function getSafeStudentById(id) {
-  const row = findSafeStudentByIdStmt.get(id);
+async function getSafeStudentById(id) {
+  const row = await queryOne(
+    `SELECT id, roll_number, name, email, must_change_password, created_at
+     FROM students
+     WHERE id = $1 AND is_active = 1`,
+    [id]
+  );
   if (!row) return null;
   return {
     id: row.id,
@@ -184,7 +171,10 @@ async function changeStudentPassword(studentId, newPassword, confirmPassword) {
     throw err;
   }
 
-  const currentRecord = findStudentPasswordByIdStmt.get(studentId);
+  const currentRecord = await queryOne(
+    'SELECT id, password_hash FROM students WHERE id = $1 AND is_active = 1',
+    [studentId]
+  );
   if (!currentRecord) {
     const err = new Error('Student account not found.');
     err.status = 404;
@@ -206,9 +196,12 @@ async function changeStudentPassword(studentId, newPassword, confirmPassword) {
   }
 
   const newHash = await bcrypt.hash(newPassword, BCRYPT_SALT_ROUNDS);
-  updateStudentPasswordStmt.run(newHash, 0, studentId);
+  await query(
+    'UPDATE students SET password_hash = $1, must_change_password = 0 WHERE id = $2',
+    [newHash, studentId]
+  );
 
-  const updated = findSafeStudentByIdStmt.get(studentId);
+  const updated = await getSafeStudentById(studentId);
   return formatSafeStudent(updated);
 }
 

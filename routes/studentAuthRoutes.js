@@ -165,9 +165,9 @@ router.get(
   '/dashboard',
   requireStudentAuth,
   requireStudentPasswordUpdated,
-  (req, res, next) => {
+  async (req, res, next) => {
     try {
-      const dashboard = getStudentDashboardData(req.student);
+      const dashboard = await getStudentDashboardData(req.student);
       return res.status(200).json({
         status: 'ok',
         ...dashboard,

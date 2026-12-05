@@ -3,9 +3,9 @@ const { checkDatabaseHealth } = require('../config/database');
 
 const router = express.Router();
 
-router.get('/health', (req, res, next) => {
+router.get('/health', async (req, res, next) => {
   try {
-    const isHealthy = checkDatabaseHealth();
+    const isHealthy = await checkDatabaseHealth();
     if (!isHealthy) {
       const err = new Error('Database health check failed');
       err.status = 500;

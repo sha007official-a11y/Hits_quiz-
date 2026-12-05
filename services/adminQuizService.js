@@ -1,4 +1,4 @@
-const { db } = require('../config/database');
+const { queryAll, queryOne, query, withTransaction } = require('../config/database');
 const { validateQuestionCount } = require('./quizDistributionService');
 
 const VALID_STATUSES = new Set(['draft', 'published', 'closed']);
@@ -15,135 +15,64 @@ const ELIGIBLE_BANK_FILTER = `
   AND q.marks >= 1
 `;
 
-const getAllEligibleQuestionRowsStmt = db.prepare(
-  `SELECT q.id, q.marks, q.question_set_id
-   FROM questions q
-   LEFT JOIN question_sets qs ON qs.id = q.question_set_id
-   WHERE ${ELIGIBLE_BANK_FILTER}
-   ORDER BY q.id ASC`
-);
-
-const insertQuizStmt = db.prepare(
-  `INSERT INTO quizzes (
-     title, description, duration_minutes, total_questions,
-     marks_per_question, total_marks, status, allow_multiple_attempts, max_attempts
-   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-);
-
-const updateDraftQuizStmt = db.prepare(
-  `UPDATE quizzes
-   SET title = ?,
-       description = ?,
-       duration_minutes = ?,
-       total_questions = ?,
-       marks_per_question = ?,
-       total_marks = ?,
-       status = ?,
-       allow_multiple_attempts = ?,
-       max_attempts = ?
-   WHERE id = ?`
-);
-
-const insertQuizQuestionStmt = db.prepare(
-  'INSERT OR IGNORE INTO quiz_questions (quiz_id, question_id) VALUES (?, ?)'
-);
-const deleteQuizQuestionsByQuizStmt = db.prepare(
-  'DELETE FROM quiz_questions WHERE quiz_id = ?'
-);
-const insertQuizQuestionSetStmt = db.prepare(
-  'INSERT OR IGNORE INTO quiz_question_sets (quiz_id, question_set_id) VALUES (?, ?)'
-);
-const deleteQuizQuestionSetsByQuizStmt = db.prepare(
-  'DELETE FROM quiz_question_sets WHERE quiz_id = ?'
-);
-const getLinkedQuestionSetIdsStmt = db.prepare(
-  'SELECT question_set_id FROM quiz_question_sets WHERE quiz_id = ? ORDER BY question_set_id ASC'
-);
-const deleteQuizByIdStmt = db.prepare('DELETE FROM quizzes WHERE id = ?');
-
-const getQuizByIdStmt = db.prepare(
-  `SELECT id, title, description, duration_minutes, total_questions,
-          marks_per_question, total_marks, status, allow_multiple_attempts, max_attempts,
-          results_released, created_at
-   FROM quizzes
-   WHERE id = ?`
-);
-
-const countActiveAttemptsStmt = db.prepare(
-  "SELECT COUNT(*) AS count FROM exam_attempts WHERE quiz_id = ? AND status = 'in_progress'"
-);
-const countAllAttemptsStmt = db.prepare(
-  'SELECT COUNT(*) AS count FROM exam_attempts WHERE quiz_id = ?'
-);
-
-const listAdminQuizzesStmt = db.prepare(
-  `SELECT
-     q.id,
-     q.title,
-     q.description,
-     q.duration_minutes,
-     q.total_questions,
-     q.marks_per_question,
-     q.total_marks,
-     q.status,
-     q.allow_multiple_attempts,
-     q.max_attempts,
-     q.results_released,
-     q.created_at,
-     (
-       SELECT COUNT(*)
-       FROM questions qs
-       WHERE qs.status = 'approved'
-         AND TRIM(qs.question_text) <> ''
-         AND TRIM(qs.option_a) <> ''
-         AND TRIM(qs.option_b) <> ''
-         AND TRIM(qs.option_c) <> ''
-         AND TRIM(qs.option_d) <> ''
-         AND qs.correct_answer IN ('A', 'B', 'C', 'D')
-         AND qs.marks >= 1
-         AND (
-           EXISTS (SELECT 1 FROM quiz_questions qq WHERE qq.quiz_id = q.id AND qq.question_id = qs.id)
-           OR qs.quiz_id = q.id
-         )
-     ) AS pool_count,
-     (SELECT COUNT(*) FROM exam_attempts ea WHERE ea.quiz_id = q.id) AS attempt_count,
-     (SELECT COUNT(*) FROM exam_attempts ea WHERE ea.quiz_id = q.id AND ea.status = 'in_progress') AS active_attempt_count,
-     (SELECT COUNT(*) FROM exam_attempts ea WHERE ea.quiz_id = q.id AND ea.status IN ('submitted', 'auto_submitted')) AS submitted_count,
-     (SELECT COUNT(*) FROM exam_attempts ea WHERE ea.quiz_id = q.id AND ea.status = 'cancelled') AS cancelled_count,
-     (SELECT COUNT(DISTINCT ea.student_id) FROM exam_attempts ea WHERE ea.quiz_id = q.id) AS attempted_students_count,
-     (SELECT COUNT(*) FROM students st WHERE st.is_active = 1) AS total_registered_students,
-     (SELECT COUNT(*) FROM exam_results er WHERE er.quiz_id = q.id) AS evaluated_count,
-     (
-       SELECT GROUP_CONCAT(qs2.title, ', ')
-       FROM quiz_question_sets qqs2
-       INNER JOIN question_sets qs2 ON qs2.id = qqs2.question_set_id
-       WHERE qqs2.quiz_id = q.id
-     ) AS selected_set_titles
-   FROM quizzes q
-   ORDER BY q.created_at DESC, q.id DESC`
-);
-
-const getLinkedQuestionIdsStmt = db.prepare(
-  `SELECT qs.id, qs.question_set_id, qset.title AS set_title, qs.question_text, qs.marks
-   FROM questions qs
-   LEFT JOIN question_sets qset ON qset.id = qs.question_set_id
-   WHERE qs.status = 'approved'
-     AND (qs.question_set_id IS NULL OR qset.is_archived = 0)
-     AND (
-       EXISTS (SELECT 1 FROM quiz_questions qq WHERE qq.quiz_id = ? AND qq.question_id = qs.id)
-       OR qs.quiz_id = ?
-     )
-   ORDER BY qs.id ASC`
-);
-
-const updateQuizStatusStmt = db.prepare(
-  'UPDATE quizzes SET status = ? WHERE id = ?'
-);
+const LIST_ADMIN_QUIZZES_SQL = `
+  SELECT
+    q.id,
+    q.title,
+    q.description,
+    q.duration_minutes,
+    q.total_questions,
+    q.marks_per_question,
+    q.total_marks,
+    q.status,
+    q.allow_multiple_attempts,
+    q.max_attempts,
+    q.results_released,
+    q.created_at,
+    (
+      SELECT COUNT(*)::int
+      FROM questions qs
+      WHERE qs.status = 'approved'
+        AND TRIM(qs.question_text) <> ''
+        AND TRIM(qs.option_a) <> ''
+        AND TRIM(qs.option_b) <> ''
+        AND TRIM(qs.option_c) <> ''
+        AND TRIM(qs.option_d) <> ''
+        AND qs.correct_answer IN ('A', 'B', 'C', 'D')
+        AND qs.marks >= 1
+        AND (
+          EXISTS (SELECT 1 FROM quiz_questions qq WHERE qq.quiz_id = q.id AND qq.question_id = qs.id)
+          OR qs.quiz_id = q.id
+        )
+    ) AS pool_count,
+    (SELECT COUNT(*)::int FROM exam_attempts ea WHERE ea.quiz_id = q.id) AS attempt_count,
+    (SELECT COUNT(*)::int FROM exam_attempts ea WHERE ea.quiz_id = q.id AND ea.status = 'in_progress') AS active_attempt_count,
+    (SELECT COUNT(*)::int FROM exam_attempts ea WHERE ea.quiz_id = q.id AND ea.status IN ('submitted', 'auto_submitted')) AS submitted_count,
+    (SELECT COUNT(*)::int FROM exam_attempts ea WHERE ea.quiz_id = q.id AND ea.status = 'cancelled') AS cancelled_count,
+    (SELECT COUNT(DISTINCT ea.student_id)::int FROM exam_attempts ea WHERE ea.quiz_id = q.id) AS attempted_students_count,
+    (SELECT COUNT(*)::int FROM students st WHERE st.is_active = 1) AS total_registered_students,
+    (SELECT COUNT(*)::int FROM exam_results er WHERE er.quiz_id = q.id) AS evaluated_count,
+    (
+      SELECT STRING_AGG(qs2.title, ', ' ORDER BY qs2.id ASC)
+      FROM quiz_question_sets qqs2
+      INNER JOIN question_sets qs2 ON qs2.id = qqs2.question_set_id
+      WHERE qqs2.quiz_id = q.id
+    ) AS selected_set_titles
+  FROM quizzes q
+`;
 
 function createQuizError(message, status = 400) {
   const err = new Error(message);
   err.status = status;
   return err;
+}
+
+function formatQuizRow(row) {
+  if (!row) return null;
+  return {
+    ...row,
+    created_at: row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at,
+  };
 }
 
 function parsePositiveIdList(values) {
@@ -157,7 +86,7 @@ function parsePositiveIdList(values) {
   ];
 }
 
-function resolveQuestionPool({
+async function resolveQuestionPool({
   questionIds,
   questionSetIds,
   useAllBankQuestions,
@@ -170,7 +99,6 @@ function resolveQuestionPool({
   const hasExplicitSetInput = Array.isArray(questionSetIds);
   const hasExplicitQuestionInput = Array.isArray(questionIds);
 
-  // Explicit or default "all sets / all approved bank questions"
   const isAllMode =
     normalizedMode === 'all' ||
     (useAllBankQuestions === true && normalizedMode !== 'sets' && normalizedMode !== 'manual') ||
@@ -180,7 +108,13 @@ function resolveQuestionPool({
       !hasExplicitSetInput);
 
   if (isAllMode) {
-    const allRows = getAllEligibleQuestionRowsStmt.all();
+    const allRows = await queryAll(
+      `SELECT q.id, q.marks, q.question_set_id
+       FROM questions q
+       LEFT JOIN question_sets qs ON qs.id = q.question_set_id
+       WHERE ${ELIGIBLE_BANK_FILTER}
+       ORDER BY q.id ASC`
+    );
     const derivedSetIds = [
       ...new Set(allRows.map((r) => r.question_set_id).filter((id) => Number.isInteger(id) && id > 0)),
     ];
@@ -190,14 +124,11 @@ function resolveQuestionPool({
     };
   }
 
-  // Validate requested sets if any were provided
   if (uniqueSetIds.length > 0) {
-    const setPlaceholders = uniqueSetIds.map(() => '?').join(',');
-    const validSets = db
-      .prepare(
-        `SELECT id FROM question_sets WHERE is_archived = 0 AND id IN (${setPlaceholders})`
-      )
-      .all(...uniqueSetIds);
+    const validSets = await queryAll(
+      'SELECT id FROM question_sets WHERE is_archived = 0 AND id = ANY($1::int[])',
+      [uniqueSetIds]
+    );
 
     if (validSets.length !== uniqueSetIds.length) {
       throw createQuizError(
@@ -206,22 +137,19 @@ function resolveQuestionPool({
     }
   }
 
-  // Manual question selection (either standalone or scoped inside chosen sets)
   if (normalizedMode === 'manual' || (uniqueQuestionIds.length > 0 && normalizedMode !== 'sets')) {
     if (uniqueQuestionIds.length === 0) {
       throw createQuizError('Please select at least one approved question for this quiz pool.');
     }
 
-    const qPlaceholders = uniqueQuestionIds.map(() => '?').join(',');
-    const rows = db
-      .prepare(
-        `SELECT q.id, q.marks, q.question_set_id
-         FROM questions q
-         LEFT JOIN question_sets qs ON qs.id = q.question_set_id
-         WHERE ${ELIGIBLE_BANK_FILTER} AND q.id IN (${qPlaceholders})
-         ORDER BY q.id ASC`
-      )
-      .all(...uniqueQuestionIds);
+    const rows = await queryAll(
+      `SELECT q.id, q.marks, q.question_set_id
+       FROM questions q
+       LEFT JOIN question_sets qs ON qs.id = q.question_set_id
+       WHERE ${ELIGIBLE_BANK_FILTER} AND q.id = ANY($1::int[])
+       ORDER BY q.id ASC`,
+      [uniqueQuestionIds]
+    );
 
     if (rows.length !== uniqueQuestionIds.length) {
       throw createQuizError(
@@ -254,27 +182,22 @@ function resolveQuestionPool({
     };
   }
 
-  // Combined question set mode (one set or multiple sets combined into one pool)
   if (normalizedMode === 'sets' || hasExplicitSetInput) {
     if (uniqueSetIds.length === 0) {
       throw createQuizError('Select at least one question set for this quiz.');
     }
 
-    const setPlaceholders = uniqueSetIds.map(() => '?').join(',');
-    const rows = db
-      .prepare(
-        `SELECT q.id, q.marks, q.question_set_id
-         FROM questions q
-         INNER JOIN question_sets qs ON qs.id = q.question_set_id
-         WHERE ${ELIGIBLE_BANK_FILTER} AND q.question_set_id IN (${setPlaceholders})
-         ORDER BY q.id ASC`
-      )
-      .all(...uniqueSetIds);
+    const rows = await queryAll(
+      `SELECT q.id, q.marks, q.question_set_id
+       FROM questions q
+       INNER JOIN question_sets qs ON qs.id = q.question_set_id
+       WHERE ${ELIGIBLE_BANK_FILTER} AND q.question_set_id = ANY($1::int[])
+       ORDER BY q.id ASC`,
+      [uniqueSetIds]
+    );
 
     if (rows.length === 0) {
-      throw createQuizError(
-        'The selected question set(s) contain 0 approved questions.'
-      );
+      throw createQuizError('The selected question set(s) contain 0 approved questions.');
     }
 
     return {
@@ -311,12 +234,12 @@ function calculateTotalMarks(poolRows, totalQuestions, marksPerQuestion, request
     return totalQuestions * poolRows[0].marks;
   }
 
-  const totalPoolMarks = poolRows.reduce((sum, r) => sum + r.marks, 0);
+  const totalPoolMarks = poolRows.reduce((sum, r) => sum + Number(r.marks), 0);
   const avgMarks = totalPoolMarks / poolRows.length;
   return Math.max(totalQuestions, Math.round(avgMarks * totalQuestions));
 }
 
-function validateAndNormalizeQuizPayload(payload) {
+async function validateAndNormalizeQuizPayload(payload) {
   const title = String(payload.title ?? '').trim();
   const description = String(payload.description ?? '').trim();
   const durationMinutes = Number(payload.duration_minutes);
@@ -333,7 +256,6 @@ function validateAndNormalizeQuizPayload(payload) {
     parseOptionalPositiveInt(payload.max_attempts, 'Maximum attempts per student') ||
     (payload.allow_multiple_attempts ? 2 : 1);
   const status = String(payload.status ?? 'draft').trim().toLowerCase();
-  const useAll = Boolean(payload.use_all_bank_questions);
 
   if (!title) {
     throw createQuizError('Quiz title is required.');
@@ -354,12 +276,13 @@ function validateAndNormalizeQuizPayload(payload) {
     throw createQuizError('Invalid quiz status. Allowed: draft, published, closed.');
   }
 
-  const { poolRows, selectedSetIds } = resolveQuestionPool({
+  const { poolRows, selectedSetIds } = await resolveQuestionPool({
     questionIds: payload.question_ids,
     questionSetIds: payload.question_set_ids,
     useAllBankQuestions: payload.use_all_bank_questions,
     poolMode: payload.pool_mode,
   });
+
   if (poolRows.length === 0) {
     throw createQuizError(
       'The Question Bank has no eligible approved questions yet. Import and approve questions first.'
@@ -394,54 +317,102 @@ function validateAndNormalizeQuizPayload(payload) {
   };
 }
 
-function createQuizFromBank(payload) {
-  const cfg = validateAndNormalizeQuizPayload(payload);
+async function getAdminQuizRow(quizId) {
+  const row = await queryOne(
+    `${LIST_ADMIN_QUIZZES_SQL} WHERE q.id = $1`,
+    [quizId]
+  );
+  return formatQuizRow(row);
+}
 
-  const createTx = db.transaction(() => {
-    const res = insertQuizStmt.run(
-      cfg.title,
-      cfg.description,
-      cfg.durationMinutes,
-      cfg.totalQuestions,
-      cfg.marksPerQuestion,
-      cfg.totalMarks,
-      cfg.status,
-      cfg.allowMultiple,
-      cfg.maxAttempts
+async function createQuizFromBank(payload) {
+  const cfg = await validateAndNormalizeQuizPayload(payload);
+
+  const quizId = await withTransaction(async (client) => {
+    const res = await client.query(
+      `INSERT INTO quizzes (
+         title, description, duration_minutes, total_questions,
+         marks_per_question, total_marks, status, allow_multiple_attempts, max_attempts
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       RETURNING id`,
+      [
+        cfg.title,
+        cfg.description,
+        cfg.durationMinutes,
+        cfg.totalQuestions,
+        cfg.marksPerQuestion,
+        cfg.totalMarks,
+        cfg.status,
+        cfg.allowMultiple,
+        cfg.maxAttempts,
+      ]
     );
-    const quizId = Number(res.lastInsertRowid);
+    const createdId = Number(res.rows[0].id);
 
     for (const row of cfg.poolRows) {
-      insertQuizQuestionStmt.run(quizId, row.id);
+      await client.query(
+        'INSERT INTO quiz_questions (quiz_id, question_id) VALUES ($1, $2) ON CONFLICT (quiz_id, question_id) DO NOTHING',
+        [createdId, row.id]
+      );
     }
     for (const setId of cfg.selectedSetIds) {
-      insertQuizQuestionSetStmt.run(quizId, setId);
+      await client.query(
+        'INSERT INTO quiz_question_sets (quiz_id, question_set_id) VALUES ($1, $2) ON CONFLICT (quiz_id, question_set_id) DO NOTHING',
+        [createdId, setId]
+      );
     }
 
-    return quizId;
+    return createdId;
   });
 
-  const quizId = createTx();
-  return listAdminQuizzesStmt.all().find((q) => q.id === quizId);
+  return getAdminQuizRow(quizId);
 }
 
-function listAdminQuizzes() {
-  return listAdminQuizzesStmt.all();
+async function listAdminQuizzes() {
+  const rows = await queryAll(
+    `${LIST_ADMIN_QUIZZES_SQL} ORDER BY q.created_at DESC, q.id DESC`
+  );
+  return rows.map(formatQuizRow);
 }
 
-function getAdminQuizDetails(quizId) {
+async function getAdminQuizDetails(quizId) {
   const id = Number.parseInt(quizId, 10);
   if (!Number.isInteger(id) || id < 1) {
     throw createQuizError('Invalid quiz ID.');
   }
 
-  const quiz = listAdminQuizzesStmt.all().find((q) => q.id === id);
+  const quiz = await getAdminQuizRow(id);
   if (!quiz) {
     throw createQuizError('Quiz not found.', 404);
   }
 
-  const poolQuestions = getLinkedQuestionIdsStmt.all(id, id);
-  const explicitSetIds = getLinkedQuestionSetIdsStmt.all(id).map((r) => r.question_set_id);
+  const [poolQuestions, explicitSetRows, totalBankRow] = await Promise.all([
+    queryAll(
+      `SELECT qs.id, qs.question_set_id, qset.title AS set_title, qs.question_text, qs.marks
+       FROM questions qs
+       LEFT JOIN question_sets qset ON qset.id = qs.question_set_id
+       WHERE qs.status = 'approved'
+         AND (qs.question_set_id IS NULL OR qset.is_archived = 0)
+         AND (
+           EXISTS (SELECT 1 FROM quiz_questions qq WHERE qq.quiz_id = $1 AND qq.question_id = qs.id)
+           OR qs.quiz_id = $1
+         )
+       ORDER BY qs.id ASC`,
+      [id]
+    ),
+    queryAll(
+      'SELECT question_set_id FROM quiz_question_sets WHERE quiz_id = $1 ORDER BY question_set_id ASC',
+      [id]
+    ),
+    queryOne(
+      `SELECT COUNT(*)::int AS total
+       FROM questions q
+       LEFT JOIN question_sets qs ON qs.id = q.question_set_id
+       WHERE ${ELIGIBLE_BANK_FILTER}`
+    ),
+  ]);
+
+  const explicitSetIds = explicitSetRows.map((r) => r.question_set_id);
   const questionSetIds =
     explicitSetIds.length > 0
       ? explicitSetIds
@@ -452,30 +423,32 @@ function getAdminQuizDetails(quizId) {
               .filter((sid) => Number.isInteger(sid) && sid > 0)
           ),
         ];
-  const totalBankApproved = getAllEligibleQuestionRowsStmt.all().length;
 
   return {
     quiz,
-    totalBankApproved,
+    totalBankApproved: Number(totalBankRow ? totalBankRow.total : 0),
     question_ids: poolQuestions.map((q) => q.id),
     question_set_ids: questionSetIds,
     poolQuestions,
   };
 }
 
-function updateDraftQuiz(quizId, payload) {
+async function updateDraftQuiz(quizId, payload) {
   const id = Number.parseInt(quizId, 10);
   if (!Number.isInteger(id) || id < 1) {
     throw createQuizError('Invalid quiz ID.');
   }
 
-  const existing = getQuizByIdStmt.get(id);
+  const existing = await queryOne('SELECT id, status FROM quizzes WHERE id = $1', [id]);
   if (!existing) {
     throw createQuizError('Quiz not found.', 404);
   }
 
-  const activeCount = countActiveAttemptsStmt.get(id).count;
-  if (activeCount > 0) {
+  const activeRow = await queryOne(
+    "SELECT COUNT(*)::int AS count FROM exam_attempts WHERE quiz_id = $1 AND status = 'in_progress'",
+    [id]
+  );
+  if (activeRow.count > 0) {
     throw createQuizError(
       'Cannot edit a quiz while students have active in-progress attempts.',
       409
@@ -489,37 +462,56 @@ function updateDraftQuiz(quizId, payload) {
     );
   }
 
-  const cfg = validateAndNormalizeQuizPayload(payload);
+  const cfg = await validateAndNormalizeQuizPayload(payload);
 
-  const updateTx = db.transaction(() => {
-    updateDraftQuizStmt.run(
-      cfg.title,
-      cfg.description,
-      cfg.durationMinutes,
-      cfg.totalQuestions,
-      cfg.marksPerQuestion,
-      cfg.totalMarks,
-      cfg.status,
-      cfg.allowMultiple,
-      cfg.maxAttempts,
-      id
+  await withTransaction(async (client) => {
+    await client.query(
+      `UPDATE quizzes
+       SET title = $1,
+           description = $2,
+           duration_minutes = $3,
+           total_questions = $4,
+           marks_per_question = $5,
+           total_marks = $6,
+           status = $7,
+           allow_multiple_attempts = $8,
+           max_attempts = $9
+       WHERE id = $10`,
+      [
+        cfg.title,
+        cfg.description,
+        cfg.durationMinutes,
+        cfg.totalQuestions,
+        cfg.marksPerQuestion,
+        cfg.totalMarks,
+        cfg.status,
+        cfg.allowMultiple,
+        cfg.maxAttempts,
+        id,
+      ]
     );
 
-    deleteQuizQuestionsByQuizStmt.run(id);
+    await client.query('DELETE FROM quiz_questions WHERE quiz_id = $1', [id]);
     for (const row of cfg.poolRows) {
-      insertQuizQuestionStmt.run(id, row.id);
+      await client.query(
+        'INSERT INTO quiz_questions (quiz_id, question_id) VALUES ($1, $2) ON CONFLICT (quiz_id, question_id) DO NOTHING',
+        [id, row.id]
+      );
     }
-    deleteQuizQuestionSetsByQuizStmt.run(id);
+
+    await client.query('DELETE FROM quiz_question_sets WHERE quiz_id = $1', [id]);
     for (const setId of cfg.selectedSetIds) {
-      insertQuizQuestionSetStmt.run(id, setId);
+      await client.query(
+        'INSERT INTO quiz_question_sets (quiz_id, question_set_id) VALUES ($1, $2) ON CONFLICT (quiz_id, question_set_id) DO NOTHING',
+        [id, setId]
+      );
     }
   });
 
-  updateTx();
-  return listAdminQuizzesStmt.all().find((q) => q.id === id);
+  return getAdminQuizRow(id);
 }
 
-function updateQuizStatus(quizId, nextStatus) {
+async function updateQuizStatus(quizId, nextStatus) {
   const id = Number.parseInt(quizId, 10);
   const status = String(nextStatus ?? '').trim().toLowerCase();
 
@@ -530,16 +522,22 @@ function updateQuizStatus(quizId, nextStatus) {
     throw createQuizError('Invalid quiz status. Allowed: draft, published, closed.');
   }
 
-  const quiz = getQuizByIdStmt.get(id);
+  const quiz = await queryOne(
+    'SELECT id, status, total_questions FROM quizzes WHERE id = $1',
+    [id]
+  );
   if (!quiz) {
     throw createQuizError('Quiz not found.', 404);
   }
 
   if (status === 'draft' && quiz.status === 'published') {
-    const activeCount = countActiveAttemptsStmt.get(id).count;
-    if (activeCount > 0) {
+    const activeRow = await queryOne(
+      "SELECT COUNT(*)::int AS count FROM exam_attempts WHERE quiz_id = $1 AND status = 'in_progress'",
+      [id]
+    );
+    if (activeRow.count > 0) {
       throw createQuizError(
-        `Cannot unpublish quiz: ${activeCount} student attempt(s) are currently in progress.`,
+        `Cannot unpublish quiz: ${activeRow.count} student attempt(s) are currently in progress.`,
         409
       );
     }
@@ -547,43 +545,43 @@ function updateQuizStatus(quizId, nextStatus) {
 
   if (status === 'published') {
     try {
-      validateQuestionCount(id, quiz.total_questions);
+      await validateQuestionCount(id, quiz.total_questions);
     } catch (err) {
       throw createQuizError(err.message, 400);
     }
   }
 
-  updateQuizStatusStmt.run(status, id);
-  return listAdminQuizzesStmt.all().find((q) => q.id === id);
+  await query('UPDATE quizzes SET status = $1 WHERE id = $2', [status, id]);
+  return getAdminQuizRow(id);
 }
 
-function deleteDraftQuiz(quizId) {
+async function deleteDraftQuiz(quizId) {
   const id = Number.parseInt(quizId, 10);
   if (!Number.isInteger(id) || id < 1) {
     throw createQuizError('Invalid quiz ID.');
   }
 
-  const quiz = getQuizByIdStmt.get(id);
+  const quiz = await queryOne('SELECT id, title, status FROM quizzes WHERE id = $1', [id]);
   if (!quiz) {
     throw createQuizError('Quiz not found.', 404);
   }
 
   if (quiz.status !== 'draft') {
-    throw createQuizError(
-      'Only draft quizzes can be deleted.',
-      409
-    );
+    throw createQuizError('Only draft quizzes can be deleted.', 409);
   }
 
-  const totalAttempts = countAllAttemptsStmt.get(id).count;
-  if (totalAttempts > 0) {
+  const totalAttemptsRow = await queryOne(
+    'SELECT COUNT(*)::int AS count FROM exam_attempts WHERE quiz_id = $1',
+    [id]
+  );
+  if (totalAttemptsRow.count > 0) {
     throw createQuizError(
       'Cannot delete a quiz that already has student attempt records.',
       409
     );
   }
 
-  deleteQuizByIdStmt.run(id);
+  await query('DELETE FROM quizzes WHERE id = $1', [id]);
   return { deletedId: id, title: quiz.title };
 }
 

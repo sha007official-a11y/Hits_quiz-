@@ -1,0 +1,27 @@
+{
+  "version": 2,
+  "builds": [
+    {
+      "src": "api/index.js",
+      "use": "@vercel/node",
+      "config": {
+        "includeFiles": [
+          "public/**",
+          "config/**",
+          "middleware/**",
+          "routes/**",
+          "services/**",
+          "server.js",
+          "node_modules/pdf-parse/dist/pdf-parse/cjs/pdf.worker.mjs"
+        ],
+        "excludeFiles": "{node_modules/@electric-sql/**,database/**,backups/**,uploads/**,scripts/**,.neon,.pglite*,render.yaml}"
+      }
+    }
+  ],
+  "routes": [
+    {
+      "src": "/(.*)",
+      "dest": "api/index.js"
+    }
+  ]
+}

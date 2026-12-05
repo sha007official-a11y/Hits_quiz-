@@ -11,9 +11,9 @@ const router = express.Router();
 
 router.use(requireAdminAuth);
 
-router.get('/overview', (req, res, next) => {
+router.get('/overview', async (req, res, next) => {
   try {
-    const overview = getAdminResultsOverview();
+    const overview = await getAdminResultsOverview();
     return res.status(200).json({
       status: 'ok',
       overview,
@@ -23,10 +23,10 @@ router.get('/overview', (req, res, next) => {
   }
 });
 
-router.get('/export', (req, res, next) => {
+router.get('/export', async (req, res, next) => {
   try {
     const query = req.query || {};
-    const { filename, csv } = exportAdminResultsCsv({
+    const { filename, csv } = await exportAdminResultsCsv({
       quizId: query.quizId || null,
       status: query.status || '',
       search: query.search || '',
@@ -39,11 +39,11 @@ router.get('/export', (req, res, next) => {
   }
 });
 
-router.get('/', (req, res, next) => {
+router.get('/', async (req, res, next) => {
   try {
     const query = req.query || {};
-    const overview = getAdminResultsOverview();
-    const results = listAdminResults({
+    const overview = await getAdminResultsOverview();
+    const results = await listAdminResults({
       quizId: query.quizId || null,
       search: query.search || '',
       status: query.status || '',
@@ -58,9 +58,9 @@ router.get('/', (req, res, next) => {
   }
 });
 
-router.get('/:attemptId', (req, res, next) => {
+router.get('/:attemptId', async (req, res, next) => {
   try {
-    const data = getAdminResultDetails(req.params.attemptId);
+    const data = await getAdminResultDetails(req.params.attemptId);
     return res.status(200).json({
       status: 'ok',
       ...data,
