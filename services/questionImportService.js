@@ -1,9 +1,9 @@
 const fs = require('fs');
 const path = require('path');
+const { pathToFileURL } = require('url');
 const { parse: parseCsv } = require('csv-parse/sync');
 const XLSX = require('xlsx');
 const mammoth = require('mammoth');
-const { PDFParse } = require('pdf-parse');
 const { queryAll, queryOne, withTransaction } = require('../config/database');
 const {
   normalizeQuestionTextKey,
@@ -12,6 +12,78 @@ const {
 } = require('./questionSetService');
 
 const VALID_ANSWERS = new Set(['A', 'B', 'C', 'D']);
+let cachedPdfParseClass = null;
+
+function ensurePdfRuntimeGlobals() {
+  if (typeof globalThis.DOMMatrix === 'undefined') {
+    const imported = require('@thednp/dommatrix');
+    const DOMMatrixClass = imported.default || imported.CSSMatrix || imported;
+    if (typeof DOMMatrixClass.prototype.preMultiplySelf !== 'function') {
+      DOMMatrixClass.prototype.preMultiplySelf = function preMultiplySelf(other) {
+        const product = new DOMMatrixClass(other).multiply(this);
+        return this.setMatrixValue(product.toFloat64Array());
+      };
+    }
+    if (typeof DOMMatrixClass.prototype.invertSelf !== 'function') {
+      DOMMatrixClass.prototype.invertSelf = function invertSelf() {
+        const { a, b, c, d, e, f } = this;
+        const det = a * d - b * c;
+        if (!det || !Number.isFinite(det)) {
+          return this.setMatrixValue([NaN, NaN, NaN, NaN, NaN, NaN]);
+        }
+        return this.setMatrixValue([
+          d / det,
+          -b / det,
+          -c / det,
+          a / det,
+          (c * f - d * e) / det,
+          (b * e - a * f) / det,
+        ]);
+      };
+    }
+    globalThis.DOMMatrix = DOMMatrixClass;
+  }
+  if (typeof globalThis.ImageData === 'undefined') {
+    globalThis.ImageData = class ImageData {
+      constructor(dataOrWidth, widthOrHeight, maybeHeight) {
+        if (typeof dataOrWidth === 'number') {
+          this.width = dataOrWidth;
+          this.height = widthOrHeight;
+          this.data = new Uint8ClampedArray(this.width * this.height * 4);
+        } else {
+          this.data = dataOrWidth;
+          this.width = widthOrHeight;
+          this.height = maybeHeight || 0;
+        }
+      }
+    };
+  }
+  if (typeof globalThis.Path2D === 'undefined') {
+    globalThis.Path2D = class Path2D {
+      addPath() {}
+    };
+  }
+}
+
+function getPdfParserClass() {
+  if (cachedPdfParseClass) {
+    return cachedPdfParseClass;
+  }
+  ensurePdfRuntimeGlobals();
+  const { PDFParse } = require('pdf-parse');
+  if (typeof PDFParse.setWorker === 'function') {
+    try {
+      const workerPath = path.join(path.dirname(require.resolve('pdf-parse')), 'pdf.worker.mjs');
+      if (fs.existsSync(workerPath)) {
+        PDFParse.setWorker(pathToFileURL(workerPath).href);
+      }
+    } catch {
+      // Allow pdf-parse default worker resolution if explicit path lookup fails
+    }
+  }
+  cachedPdfParseClass = PDFParse;
+  return cachedPdfParseClass;
+}
 
 function createImportError(message, extra = {}) {
   const err = new Error(message);
@@ -471,8 +543,10 @@ async function extractTextFromDocument(buffer, ext) {
   }
 
   if (ext === '.pdf') {
-    const parser = new PDFParse({ data: buffer });
+    let parser = null;
     try {
+      const PDFParse = getPdfParserClass();
+      parser = new PDFParse({ data: buffer });
       const result = await parser.getText();
       const cleaned = String(result.text || '')
         .replace(/^--\s*\d+\s+of\s+\d+\s*--$/gm, '')
@@ -485,8 +559,17 @@ async function extractTextFromDocument(buffer, ext) {
       }
 
       return cleaned;
+    } catch (err) {
+      if (err && err.status === 400) {
+        throw err;
+      }
+      throw createImportError(
+        `Failed to extract text from the uploaded PDF file: ${err && err.message ? err.message : 'Invalid or unreadable PDF document.'}`
+      );
     } finally {
-      await parser.destroy();
+      if (parser && typeof parser.destroy === 'function') {
+        await parser.destroy().catch(() => {});
+      }
     }
   }
 

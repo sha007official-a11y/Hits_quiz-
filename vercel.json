@@ -11,7 +11,8 @@
           "middleware/**",
           "routes/**",
           "services/**",
-          "server.js"
+          "server.js",
+          "node_modules/pdf-parse/dist/pdf-parse/cjs/pdf.worker.mjs"
         ],
         "excludeFiles": "{node_modules/@electric-sql/**,database/**,backups/**,uploads/**,scripts/**,.neon,.pglite*,render.yaml}"
       }
