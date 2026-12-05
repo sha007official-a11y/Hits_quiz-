@@ -1,4 +1,5 @@
 const { Pool } = require('pg');
+const { createRequire } = require('module');
 
 const SAFE_STUDENT_COLUMNS =
   "id, roll_number, name, email, must_change_password, CASE WHEN password_hash IS NULL THEN 'Imported' ELSE 'Active' END AS account_status, created_at";
@@ -20,7 +21,9 @@ function shouldUseSsl(connectionString) {
  * in-memory/file test execution when USE_PGLITE=true (never used in production).
  */
 function createPglitePoolAdapter() {
-  const { PGlite } = require('@electric-sql/pglite');
+  const dynamicRequire = createRequire(__filename);
+  const pglitePkg = ['@electric-sql', 'pglite'].join('/');
+  const { PGlite } = dynamicRequire(pglitePkg);
   const dataDir = process.env.PGLITE_DATA_DIR || undefined;
   const pglite = new PGlite(dataDir);
   let lockChain = Promise.resolve();
@@ -143,7 +146,7 @@ function createDatabasePool() {
   const useSsl = shouldUseSsl(connectionString);
   const poolConfig = {
     connectionString,
-    max: Number.parseInt(process.env.PG_POOL_MAX, 10) || 10,
+    max: Number.parseInt(process.env.PG_POOL_MAX, 10) || 5,
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 10000,
   };
@@ -203,12 +206,43 @@ async function withTransaction(fn, existingClient = null) {
 
 let initializePromise = null;
 
+const EXPECTED_SCHEMA_TABLES = [
+  'students',
+  'admins',
+  'student_import_files',
+  'student_import_records',
+  'quizzes',
+  'question_sets',
+  'questions',
+  'quiz_questions',
+  'quiz_question_sets',
+  'exam_attempts',
+  'student_answers',
+  'exam_attempt_questions',
+  'exam_results',
+  'question_evaluations',
+  'exam_violations',
+  'session',
+  'login_rate_limits',
+];
+
 async function initializeDatabase() {
   if (initializePromise) {
     return initializePromise;
   }
 
   initializePromise = (async () => {
+    const existingRes = await queryOne(
+      `SELECT COUNT(*)::int AS cnt
+       FROM pg_tables
+       WHERE schemaname = current_schema()
+         AND tablename = ANY($1::text[])`,
+      [EXPECTED_SCHEMA_TABLES]
+    );
+    if (existingRes && existingRes.cnt === EXPECTED_SCHEMA_TABLES.length) {
+      return;
+    }
+
     await withTransaction(async (client) => {
       await client.query(`
         CREATE TABLE IF NOT EXISTS students (

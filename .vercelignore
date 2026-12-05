@@ -1,0 +1,24 @@
+# Exclude secrets, local SQLite databases, backups, uploads, and dev/migration utilities from Vercel builds
+.env
+.env.*
+!.env.example
+.neon
+.pglite*
+.vercel
+.git
+database/
+backups/
+uploads/
+scripts/
+render.yaml
+logs/
+tmp/
+temp/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.log
+node_modules/@electric-sql/

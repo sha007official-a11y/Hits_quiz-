@@ -12,7 +12,8 @@
           "routes/**",
           "services/**",
           "server.js"
-        ]
+        ],
+        "excludeFiles": "{node_modules/@electric-sql/**,database/**,backups/**,uploads/**,scripts/**,.neon,.pglite*,render.yaml}"
       }
     }
   ],

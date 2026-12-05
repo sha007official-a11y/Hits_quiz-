@@ -2,8 +2,21 @@ const express = require('express');
 const { authenticateAdmin } = require('../services/adminService');
 const { getAdminDashboardSummary } = require('../services/adminDashboardService');
 const { requireAdminAuth } = require('../middleware/authMiddleware');
+const { createFailedLoginTracker } = require('../middleware/rateLimitMiddleware');
 
 const router = express.Router();
+
+const adminLoginTracker = createFailedLoginTracker({
+  windowMs: 15 * 60 * 1000,
+  maxAttempts: Number.parseInt(process.env.ADMIN_LOGIN_MAX_ATTEMPTS, 10) || 10,
+  keySelector: (req) => {
+    const username =
+      req.body && typeof req.body.username === 'string'
+        ? req.body.username.trim().toLowerCase()
+        : '';
+    return `admin:${username || 'anonymous'}`;
+  },
+});
 
 router.post('/login', async (req, res, next) => {
   try {
@@ -20,13 +33,25 @@ router.post('/login', async (req, res, next) => {
       });
     }
 
+    const lockState = await adminLoginTracker.checkBlocked(req);
+    if (lockState.blocked) {
+      res.set('Retry-After', String(lockState.retryAfterSeconds));
+      return res.status(429).json({
+        status: 'error',
+        message: 'Too many failed admin login attempts. Please wait a few minutes and try again.',
+      });
+    }
+
     const admin = await authenticateAdmin(username, password);
     if (!admin) {
+      await adminLoginTracker.recordFailure(req);
       return res.status(401).json({
         status: 'error',
         message: 'Invalid username or password.',
       });
     }
+
+    await adminLoginTracker.clearFailures(req);
 
     return req.session.regenerate((regenErr) => {
       if (regenErr) {
