@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Student Quiz - HITS Secure Quiz Portal" />
+  <title>Quiz Examination | HITS Secure Quiz Portal</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="/student-dashboard.html" class="brand">
+        <span class="brand-badge" aria-hidden="true">HITS</span>
+        <span class="brand-text">
+          <span class="brand-title">HITS Secure Quiz Portal</span>
+          <span class="brand-subtitle">Hindustan Institute of Technology and Science</span>
+        </span>
+      </a>
+
+      <nav class="primary-nav is-open-desktop" aria-label="Quiz navigation">
+        <ul class="nav-list">
+          <li><a href="/student-dashboard.html" class="nav-link">Dashboard</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main class="dashboard-section">
+    <div class="container dashboard-stack">
+      <div id="quizPageAlert" class="form-alert form-alert-error" role="alert" hidden></div>
+
+      <!-- Quiz Details / Instructions View -->
+      <section id="quizIntroSection" class="dashboard-card" hidden>
+        <div class="section-header">
+          <span class="dashboard-badge">Quiz Instructions</span>
+          <h1 id="introQuizTitle" class="dashboard-title">Loading quiz...</h1>
+          <p id="introQuizDescription" class="dashboard-meta"></p>
+        </div>
+
+        <div class="student-summary-grid">
+          <div class="summary-card">
+            <span class="summary-card-label">Questions</span>
+            <strong id="introTotalQuestions" class="summary-card-value">0</strong>
+          </div>
+          <div class="summary-card">
+            <span class="summary-card-label">Duration</span>
+            <strong id="introDuration" class="summary-card-value">0 mins</strong>
+          </div>
+          <div class="summary-card">
+            <span class="summary-card-label">Total Marks</span>
+            <strong id="introTotalMarks" class="summary-card-value">0</strong>
+          </div>
+          <div class="summary-card">
+            <span class="summary-card-label">Maximum Attempts</span>
+            <strong id="introMaxAttempts" class="summary-card-value">1</strong>
+          </div>
+        </div>
+
+        <div id="eligibilityNotice" class="form-alert form-alert-error" role="status" hidden></div>
+        <div id="fullscreenSupportNotice" class="form-alert alert-info" role="status" hidden></div>
+
+        <ul class="instructions-list">
+          <li>Questions and answer options are uniquely randomized for your attempt.</li>
+          <li><strong>Fullscreen mode is required</strong> on supported browsers. Click <strong>Start Fullscreen Exam</strong> to enter fullscreen and begin.</li>
+          <li>Exiting fullscreen or switching tabs/windows is recorded under one violation policy (1st violation: warning; 2nd violation: exam cancellation).</li>
+          <li>Refreshing the page preserves your assigned questions, violation count, and remaining server time.</li>
+          <li>Your attempt is automatically submitted when the timer expires.</li>
+        </ul>
+
+        <div class="hero-actions">
+          <button type="button" id="startQuizBtn" class="btn btn-primary">
+            Start Fullscreen Exam
+          </button>
+          <a href="/student-dashboard.html" class="btn btn-outline">
+            Back to Dashboard
+          </a>
+        </div>
+      </section>
+
+      <!-- Active Exam View -->
+      <section id="examActiveSection" class="dashboard-card exam-active-card" hidden>
+        <div class="exam-top-bar">
+          <div>
+            <h1 id="examQuizTitle" class="section-title">Quiz in Progress</h1>
+            <p class="exam-student-meta">
+              Student: <strong id="examStudentName">--</strong>
+              <span class="meta-separator" aria-hidden="true">|</span>
+              Roll No: <strong id="examStudentRoll">--</strong>
+            </p>
+          </div>
+          <div class="exam-header-badges">
+            <div id="examViolationBadge" class="violation-badge" aria-live="polite">
+              <span class="timer-label">Violations</span>
+              <strong id="examViolationCount" class="violation-value">0 / 2</strong>
+              <span id="examFullscreenStatus" class="timer-note" style="color: #475569;">Checking fullscreen</span>
+            </div>
+            <div id="examTimerBadge" class="timer-badge" aria-live="polite">
+              <span class="timer-label">Time Remaining</span>
+              <strong id="examTimerDisplay" class="timer-value">00:00</strong>
+              <span id="examTimerStatus" class="timer-note">Server-synchronized</span>
+            </div>
+          </div>
+        </div>
+
+        <div id="examRestrictionNotice" class="form-alert alert-info exam-restriction-notice" role="status" aria-live="polite" hidden></div>
+
+        <div id="fullscreenResumeBanner" class="form-alert alert-error fullscreen-resume-banner" role="status" hidden>
+          <span id="fullscreenResumeText">
+            Fullscreen mode is inactive. Please resume fullscreen to continue your examination.
+          </span>
+          <button type="button" id="resumeFullscreenBtn" class="btn btn-primary btn-sm">
+            Resume Fullscreen
+          </button>
+        </div>
+
+        <div class="exam-workspace">
+          <div class="exam-main-panel">
+            <div class="exam-question-header">
+              <span id="examQuestionCounter" class="exam-question-counter">Question 1 of 1</span>
+              <span id="examQuestionMarks" class="exam-question-marks">1 Mark</span>
+            </div>
+
+            <div id="examQuestionBox" class="exam-question-box">
+              <p id="examQuestionText" class="exam-question-text"></p>
+              <div id="examOptionsGroup" class="exam-options-group" role="radiogroup" aria-labelledby="examQuestionCounter"></div>
+            </div>
+
+            <div class="exam-nav-actions">
+              <button type="button" id="prevQuestionBtn" class="btn btn-secondary">
+                &larr; Previous
+              </button>
+              <div class="exam-save-wrap">
+                <p id="examSaveStatus" class="exam-save-status" aria-live="polite">
+                  Select an option to save automatically.
+                </p>
+                <button type="button" id="retrySaveBtn" class="btn btn-secondary btn-sm" hidden>
+                  Retry Save
+                </button>
+              </div>
+              <button type="button" id="nextQuestionBtn" class="btn btn-secondary">
+                Next &rarr;
+              </button>
+            </div>
+          </div>
+
+          <aside id="questionNavPanel" class="question-nav-panel" aria-label="Question Navigation">
+            <div class="question-nav-header">
+              <h2 class="question-nav-title">Question Navigator</h2>
+              <p id="examProgressText" class="question-nav-progress">Answered 0 of 0</p>
+            </div>
+            <div id="questionNavGrid" class="question-nav-grid"></div>
+            <div class="nav-legend" aria-label="Question Status Legend">
+              <span class="legend-item"><span class="legend-dot is-current"></span> Current</span>
+              <span class="legend-item"><span class="legend-dot is-answered"></span> Answered</span>
+              <span class="legend-item"><span class="legend-dot is-unanswered"></span> Unanswered</span>
+            </div>
+          </aside>
+        </div>
+
+        <div id="examSubmitNotice" class="form-alert alert-info" role="status" hidden></div>
+
+        <div class="exam-submit-bar">
+          <button type="button" id="submitExamBtn" class="btn btn-primary">
+            Submit Quiz
+          </button>
+        </div>
+
+        <!-- Submission Confirmation Modal -->
+        <div id="submitConfirmModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="confirmModalTitle" hidden>
+          <div class="modal-dialog">
+            <h2 id="confirmModalTitle" class="section-title">Confirm Quiz Submission</h2>
+            <p class="section-subtitle">
+              Please review your progress before submitting. Once submitted, your answers cannot be changed.
+            </p>
+            <div class="modal-stats-grid">
+              <div class="summary-card">
+                <span class="summary-card-label">Answered Questions</span>
+                <strong id="confirmAnsweredCount" class="summary-card-value">0</strong>
+              </div>
+              <div class="summary-card">
+                <span class="summary-card-label">Unanswered Questions</span>
+                <strong id="confirmUnansweredCount" class="summary-card-value">0</strong>
+              </div>
+            </div>
+            <p id="confirmUnansweredWarning" class="form-alert alert-error" hidden></p>
+            <div class="modal-actions">
+              <button type="button" id="cancelSubmitBtn" class="btn btn-outline">
+                Cancel &amp; Return to Exam
+              </button>
+              <button type="button" id="confirmSubmitBtn" class="btn btn-primary">
+                Confirm Submit
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Focus / Tab-Switch Violation Warning Modal -->
+        <div id="violationWarningModal" class="modal-overlay" role="alertdialog" aria-modal="true" aria-labelledby="violationWarningTitle" hidden>
+          <div class="modal-dialog modal-dialog-warning">
+            <h2 id="violationWarningTitle" class="section-title">Examination Focus Warning</h2>
+            <p id="violationWarningText" class="form-alert alert-error" style="margin-top: 0.75rem;">
+              Warning: You have switched away from the examination window. Please remain on the exam screen. Another detected violation may result in exam cancellation.
+            </p>
+            <p class="section-subtitle" style="margin-top: 0.5rem;">
+              Recorded Violations: <strong id="violationWarningCount">1 of 2</strong>
+            </p>
+            <div class="modal-actions">
+              <button type="button" id="resumeFullscreenModalBtn" class="btn btn-primary" hidden>
+                Resume Fullscreen
+              </button>
+              <button type="button" id="acknowledgeViolationBtn" class="btn btn-outline">
+                Return to Exam
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Submission Confirmation & Released Result View -->
+      <section id="examResultSection" class="dashboard-card" hidden>
+        <div class="section-header">
+          <span id="resultHeaderBadge" class="dashboard-badge">Submission Recorded</span>
+          <h1 id="resultQuizTitle" class="dashboard-title">Quiz Submitted</h1>
+          <p id="resultStatusText" class="dashboard-meta">
+            Your quiz has been submitted successfully.
+          </p>
+        </div>
+
+        <div class="student-summary-grid">
+          <div class="summary-card">
+            <span class="summary-card-label">Attempt Status</span>
+            <strong id="resultStatusBadge" class="summary-card-value">Submitted</strong>
+          </div>
+          <div class="summary-card">
+            <span class="summary-card-label">Submitted At</span>
+            <strong id="resultSubmittedAt" class="summary-card-value">-</strong>
+          </div>
+        </div>
+
+        <div id="resultPendingNotice" class="form-alert alert-info" style="margin-top: 1rem;">
+          Your answers have been recorded securely. Results and answer review will be available once released by the administrator.
+        </div>
+
+        <div id="resultReleasedPanel" class="result-released-panel" hidden>
+          <div class="student-meta-list" style="margin-top: 1rem; margin-bottom: 1rem;">
+            <div class="student-meta-item">
+              <span class="student-meta-label">Student Name</span>
+              <strong id="releasedStudentName" class="student-meta-value">-</strong>
+            </div>
+            <div class="student-meta-item">
+              <span class="student-meta-label">Roll Number</span>
+              <strong id="releasedStudentRoll" class="student-meta-value">-</strong>
+            </div>
+          </div>
+
+          <div class="student-summary-grid">
+            <div class="summary-card">
+              <span class="summary-card-label">Marks Obtained</span>
+              <strong id="resultScore" class="summary-card-value">0 / 0</strong>
+            </div>
+            <div class="summary-card">
+              <span class="summary-card-label">Percentage</span>
+              <strong id="resultPercentage" class="summary-card-value">0%</strong>
+            </div>
+            <div class="summary-card">
+              <span class="summary-card-label">Correct / Wrong / Unanswered</span>
+              <strong id="resultBreakdown" class="summary-card-value">0 / 0 / 0</strong>
+            </div>
+          </div>
+
+          <h2 class="section-title" style="margin-top: 1.5rem; font-size: 1.1rem;">
+            Question-by-Question Answer Review
+          </h2>
+          <div id="resultQuestionsContainer" class="result-review-list"></div>
+        </div>
+
+        <div class="hero-actions" style="margin-top: 1.25rem;">
+          <a href="/student-dashboard.html" class="btn btn-primary">
+            Return to Student Dashboard
+          </a>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p class="footer-institution">Hindustan Institute of Technology and Science (HITS)</p>
+      <p class="footer-meta">HITS Secure Quiz Portal &middot; Online Examination System</p>
+    </div>
+  </footer>
+
+  <script src="/js/student-quiz.js"></script>
+</body>
+</html>

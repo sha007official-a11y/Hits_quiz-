@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="HITS Secure Quiz Portal - Online Examination System for Hindustan Institute of Technology and Science students and faculty." />
+  <title>HITS Secure Quiz Portal | Hindustan Institute of Technology and Science</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="#home" class="brand">
+        <span class="brand-badge" aria-hidden="true">HITS</span>
+        <span class="brand-text">
+          <span class="brand-title">HITS Secure Quiz Portal</span>
+          <span class="brand-subtitle">Hindustan Institute of Technology and Science</span>
+        </span>
+      </a>
+
+      <button
+        type="button"
+        class="nav-toggle"
+        id="navToggle"
+        aria-label="Toggle navigation menu"
+        aria-expanded="false"
+        aria-controls="primaryNav"
+      >
+        <span class="nav-toggle-bar"></span>
+        <span class="nav-toggle-bar"></span>
+        <span class="nav-toggle-bar"></span>
+      </button>
+
+      <nav class="primary-nav" id="primaryNav" aria-label="Main navigation">
+        <ul class="nav-list">
+          <li><a href="#home" class="nav-link active">Home</a></li>
+          <li><a href="/student-login.html" class="nav-link">Student Login</a></li>
+          <li><a href="/admin-login.html" class="nav-link nav-link-cta">Admin Login</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section id="home" class="hero">
+      <div class="container hero-content">
+        <p class="hero-eyebrow">Academic Examination Platform</p>
+        <h1 class="hero-title">HITS Secure Quiz Portal</h1>
+        <p class="hero-description">
+          A dedicated online examination portal for Hindustan Institute of Technology and Science,
+          designed for structured academic assessments and reliable evaluation.
+        </p>
+        <div class="hero-actions">
+          <a href="/student-login.html" class="btn btn-primary">Student Login</a>
+          <a href="/admin-login.html" class="btn btn-outline">Admin Login</a>
+        </div>
+      </div>
+    </section>
+
+    <div class="container">
+      <div id="portalNotice" class="portal-notice" role="status" aria-live="polite" hidden>
+        <p id="portalNoticeText"></p>
+        <button type="button" id="dismissNotice" class="notice-close" aria-label="Close notice">&times;</button>
+      </div>
+    </div>
+
+    <section class="portals-section" aria-labelledby="portalsHeading">
+      <div class="container">
+        <div class="section-header">
+          <h2 id="portalsHeading" class="section-title">Portal Access</h2>
+          <p class="section-subtitle">Select your role to continue to the respective examination portal.</p>
+        </div>
+
+        <div class="portal-grid">
+          <article id="student-login" class="portal-card">
+            <div class="card-tag">Students</div>
+            <h3 class="card-title">Student Examination Portal</h3>
+            <p class="card-text">
+              Access scheduled university quizzes, review examination guidelines, and submit
+              assessments within the designated test window.
+            </p>
+            <a href="/student-login.html" class="btn btn-primary btn-block">
+              Proceed to Student Login
+            </a>
+          </article>
+
+          <article id="admin-login" class="portal-card">
+            <div class="card-tag">Faculty &amp; Administrators</div>
+            <h3 class="card-title">Admin Management Portal</h3>
+            <p class="card-text">
+              Manage course assessments, configure quiz schedules, and oversee student
+              examination records from a centralized dashboard.
+            </p>
+            <a href="/admin-login.html" class="btn btn-secondary btn-block">
+              Proceed to Admin Login
+            </a>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="info-section" aria-labelledby="guidelinesHeading">
+      <div class="container">
+        <div class="section-header">
+          <h2 id="guidelinesHeading" class="section-title">Examination Standards</h2>
+          <p class="section-subtitle">Core principles supporting fair and dependable online testing.</p>
+        </div>
+
+        <div class="info-grid">
+          <div class="info-card">
+            <h3 class="info-title">Structured Assessments</h3>
+            <p class="info-text">
+              Clear navigation and distraction-free layouts tailored for timed academic quizzes across departments.
+            </p>
+          </div>
+          <div class="info-card">
+            <h3 class="info-title">Role-Separated Access</h3>
+            <p class="info-text">
+              Dedicated entry points for HITS students and examination administrators to keep workflows organized.
+            </p>
+          </div>
+          <div class="info-card">
+            <h3 class="info-title">Cross-Device Ready</h3>
+            <p class="info-text">
+              Responsive interface built to remain clear and accessible on both laptops and mobile screens.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p class="footer-institution">Hindustan Institute of Technology and Science (HITS)</p>
+      <p class="footer-meta">HITS Secure Quiz Portal &middot; Online Examination System</p>
+    </div>
+  </footer>
+
+  <script src="/js/main.js"></script>
+</body>
+</html>

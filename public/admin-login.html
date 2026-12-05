@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Admin Login - HITS Secure Quiz Portal" />
+  <title>Admin Login | HITS Secure Quiz Portal</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="/" class="brand">
+        <span class="brand-badge" aria-hidden="true">HITS</span>
+        <span class="brand-text">
+          <span class="brand-title">HITS Secure Quiz Portal</span>
+          <span class="brand-subtitle">Hindustan Institute of Technology and Science</span>
+        </span>
+      </a>
+
+      <button
+        type="button"
+        class="nav-toggle"
+        id="navToggle"
+        aria-label="Toggle navigation menu"
+        aria-expanded="false"
+        aria-controls="primaryNav"
+      >
+        <span class="nav-toggle-bar"></span>
+        <span class="nav-toggle-bar"></span>
+        <span class="nav-toggle-bar"></span>
+      </button>
+
+      <nav class="primary-nav" id="primaryNav" aria-label="Main navigation">
+        <ul class="nav-list">
+          <li><a href="/" class="nav-link">Home</a></li>
+          <li><a href="/admin-login.html" class="nav-link nav-link-cta active">Admin Login</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main class="auth-section">
+    <div class="container">
+      <section class="auth-card" aria-labelledby="adminLoginHeading">
+        <div class="auth-header">
+          <p class="auth-eyebrow">Administrator Access</p>
+          <h1 id="adminLoginHeading" class="auth-title">Admin Login</h1>
+          <p class="auth-subtitle">Sign in with your administrator username and password.</p>
+        </div>
+
+        <div id="loginError" class="form-alert form-alert-error" role="alert" hidden></div>
+
+        <form id="adminLoginForm" class="auth-form" novalidate>
+          <div class="form-group">
+            <label for="username" class="form-label">Username</label>
+            <input
+              type="text"
+              id="username"
+              name="username"
+              class="form-input"
+              autocomplete="username"
+              placeholder="Enter admin username"
+              required
+            />
+          </div>
+
+          <div class="form-group">
+            <label for="password" class="form-label">Password</label>
+            <div class="password-wrapper">
+              <input
+                type="password"
+                id="password"
+                name="password"
+                class="form-input"
+                autocomplete="current-password"
+                placeholder="Enter password"
+                required
+              />
+              <button
+                type="button"
+                id="togglePassword"
+                class="password-toggle-btn"
+                aria-label="Show password"
+                aria-pressed="false"
+              >
+                Show
+              </button>
+            </div>
+          </div>
+
+          <button type="submit" id="loginButton" class="btn btn-primary btn-block">
+            Login
+          </button>
+        </form>
+
+        <div class="auth-footer-links">
+          <a href="/" class="text-link">&larr; Back to Portal Homepage</a>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p class="footer-institution">Hindustan Institute of Technology and Science (HITS)</p>
+      <p class="footer-meta">HITS Secure Quiz Portal &middot; Online Examination System</p>
+    </div>
+  </footer>
+
+  <script src="/js/main.js"></script>
+  <script src="/js/admin-login.js"></script>
+</body>
+</html>

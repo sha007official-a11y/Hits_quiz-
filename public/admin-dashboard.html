@@ -1,0 +1,1270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Admin Dashboard - HITS Secure Quiz Portal" />
+  <title>Admin Dashboard | HITS Secure Quiz Portal</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container admin-header-inner">
+      <div class="admin-header-left">
+        <button
+          type="button"
+          class="nav-toggle admin-drawer-toggle"
+          id="sidebarToggle"
+          aria-label="Toggle admin navigation menu"
+          aria-expanded="false"
+          aria-controls="adminSidebar"
+        >
+          <span class="nav-toggle-bar"></span>
+          <span class="nav-toggle-bar"></span>
+          <span class="nav-toggle-bar"></span>
+        </button>
+
+        <a href="#dashboard" class="brand" data-nav-target="dashboard">
+          <span class="brand-badge" aria-hidden="true">HITS</span>
+          <span class="brand-text">
+            <span class="brand-title">HITS Secure Quiz Portal</span>
+            <span class="brand-subtitle">Administration Panel</span>
+          </span>
+        </a>
+      </div>
+
+      <div class="admin-header-right">
+        <span id="adminHeaderName" class="admin-profile-pill">Admin</span>
+        <button type="button" id="logoutButton" class="btn btn-outline btn-header-logout">
+          Logout
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div id="sidebarBackdrop" class="sidebar-backdrop" hidden></div>
+
+  <div class="admin-shell">
+    <aside id="adminSidebar" class="admin-sidebar" aria-label="Admin sidebar navigation">
+      <div class="sidebar-mobile-header">
+        <span class="sidebar-mobile-title">Navigation</span>
+        <button
+          type="button"
+          id="sidebarCloseBtn"
+          class="sidebar-close-btn"
+          aria-label="Close navigation menu"
+        >
+          &times;
+        </button>
+      </div>
+
+      <nav class="sidebar-nav">
+        <ul class="sidebar-list">
+          <li>
+            <a href="#dashboard" class="sidebar-link active" data-view="dashboard">
+              <svg class="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <rect x="3" y="3" width="7" height="7"></rect>
+                <rect x="14" y="3" width="7" height="7"></rect>
+                <rect x="14" y="14" width="7" height="7"></rect>
+                <rect x="3" y="14" width="7" height="7"></rect>
+              </svg>
+              <span>Dashboard</span>
+            </a>
+          </li>
+          <li>
+            <a href="#student-management" class="sidebar-link" data-view="student-management">
+              <svg class="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+                <circle cx="9" cy="7" r="4"></circle>
+                <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
+                <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+              </svg>
+              <span>Student Management</span>
+            </a>
+          </li>
+          <li>
+            <a href="#question-bank" class="sidebar-link" data-view="question-bank">
+              <svg class="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+                <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+              </svg>
+              <span>Question Bank</span>
+            </a>
+          </li>
+          <li>
+            <a href="#create-quiz" class="sidebar-link" data-view="create-quiz">
+              <svg class="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <circle cx="12" cy="12" r="10"></circle>
+                <line x1="12" y1="8" x2="12" y2="16"></line>
+                <line x1="8" y1="12" x2="16" y2="12"></line>
+              </svg>
+              <span>Create Quiz</span>
+            </a>
+          </li>
+          <li>
+            <a href="#manage-quizzes" class="sidebar-link" data-view="manage-quizzes">
+              <svg class="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <line x1="8" y1="6" x2="21" y2="6"></line>
+                <line x1="8" y1="12" x2="21" y2="12"></line>
+                <line x1="8" y1="18" x2="21" y2="18"></line>
+                <line x1="3" y1="6" x2="3.01" y2="6"></line>
+                <line x1="3" y1="12" x2="3.01" y2="12"></line>
+                <line x1="3" y1="18" x2="3.01" y2="18"></line>
+              </svg>
+              <span>Manage Quizzes</span>
+            </a>
+          </li>
+          <li>
+            <a href="#results" class="sidebar-link" data-view="results">
+              <svg class="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <line x1="18" y1="20" x2="18" y2="10"></line>
+                <line x1="12" y1="20" x2="12" y2="4"></line>
+                <line x1="6" y1="20" x2="6" y2="14"></line>
+              </svg>
+              <span>Results</span>
+            </a>
+          </li>
+        </ul>
+      </nav>
+    </aside>
+
+    <main class="admin-main">
+      <!-- Dashboard Overview View -->
+      <div id="view-dashboard" class="admin-view">
+        <section class="dashboard-card" aria-labelledby="dashboardHeading">
+          <div class="section-top-bar">
+            <div>
+              <span class="dashboard-badge">Administration Overview</span>
+              <h1 id="dashboardHeading" class="dashboard-title">Admin Dashboard</h1>
+              <p id="adminInfo" class="dashboard-meta">Verifying administrator session...</p>
+            </div>
+          </div>
+
+          <div id="dashboardLoading" class="loading-banner" role="status" aria-live="polite">
+            Loading dashboard statistics...
+          </div>
+          <div id="dashboardError" class="form-alert form-alert-error" role="alert" hidden></div>
+
+          <div class="admin-stats-grid" aria-label="Portal statistics">
+            <div class="summary-card">
+              <span class="summary-card-label">Total Students</span>
+              <strong id="statTotalStudents" class="summary-card-value">0</strong>
+            </div>
+            <div class="summary-card">
+              <span class="summary-card-label">Total Questions</span>
+              <strong id="statTotalQuestions" class="summary-card-value">0</strong>
+            </div>
+            <div class="summary-card">
+              <span class="summary-card-label">Total Quizzes</span>
+              <strong id="statTotalQuizzes" class="summary-card-value">0</strong>
+            </div>
+            <div class="summary-card">
+              <span class="summary-card-label">Completed Exam Attempts</span>
+              <strong id="statCompletedAttempts" class="summary-card-value">0</strong>
+            </div>
+          </div>
+        </section>
+
+        <section class="dashboard-card" aria-labelledby="quickActionsHeading">
+          <div class="section-header">
+            <h2 id="quickActionsHeading" class="section-title">Quick Actions</h2>
+            <p class="section-subtitle">Jump directly to common administration workflows.</p>
+          </div>
+
+          <div class="quick-actions-grid">
+            <a href="#student-management" class="quick-action-card" data-nav-target="student-management" data-focus="upload">
+              <span class="quick-action-title">Upload Student List</span>
+              <span class="quick-action-desc">Import students via CSV or Excel files.</span>
+            </a>
+            <a href="#student-management" class="quick-action-card" data-nav-target="student-management" data-focus="search">
+              <span class="quick-action-title">Manage Students</span>
+              <span class="quick-action-desc">Search and browse registered student records.</span>
+            </a>
+            <a href="#question-bank" class="quick-action-card" data-nav-target="question-bank">
+              <span class="quick-action-title">Add Questions</span>
+              <span class="quick-action-desc">Create individual questions in the bank.</span>
+            </a>
+            <a href="#question-bank" class="quick-action-card" data-nav-target="question-bank">
+              <span class="quick-action-title">Upload Questions</span>
+              <span class="quick-action-desc">Bulk import question sets for quizzes.</span>
+            </a>
+            <a href="#create-quiz" class="quick-action-card" data-nav-target="create-quiz">
+              <span class="quick-action-title">Create New Quiz</span>
+              <span class="quick-action-desc">Configure quiz title, timing, and question count.</span>
+            </a>
+            <a href="#manage-quizzes" class="quick-action-card" data-nav-target="manage-quizzes">
+              <span class="quick-action-title">Manage Published Quizzes</span>
+              <span class="quick-action-desc">Review, publish, or close active examinations.</span>
+            </a>
+            <a href="#results" class="quick-action-card" data-nav-target="results">
+              <span class="quick-action-title">View Results</span>
+              <span class="quick-action-desc">Inspect completed exam scores and reports.</span>
+            </a>
+          </div>
+        </section>
+
+        <section class="dashboard-card" aria-labelledby="recentActivityHeading">
+          <div class="section-header">
+            <h2 id="recentActivityHeading" class="section-title">Recent Activity</h2>
+            <p class="section-subtitle">Latest recorded quiz and examination milestones.</p>
+          </div>
+
+          <div id="recentActivityContainer">
+            <div class="empty-state-box">
+              <p class="empty-state-title">No recent activity yet.</p>
+              <p class="empty-state-text">
+                Activity will appear here once quizzes are created or examination attempts are completed.
+              </p>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Student Management View (Phase 1.4 Implementation) -->
+      <div id="view-student-management" class="admin-view" hidden>
+        <section class="dashboard-card" aria-labelledby="studentManagementHeading">
+          <div class="section-top-bar">
+            <div>
+              <h2 id="studentManagementHeading" class="section-title">Student Management</h2>
+              <p class="section-subtitle">
+                Import student rosters from CSV (<code>.csv</code>) or Excel (<code>.xlsx</code>, <code>.xls</code>) files containing <code>name</code>, <code>roll_number</code>, and <code>email</code> columns.
+              </p>
+            </div>
+            <div class="stat-pill" aria-live="polite">
+              <span class="stat-pill-label">Registered Students</span>
+              <strong id="totalStudentCount" class="stat-pill-value">0</strong>
+            </div>
+          </div>
+
+          <div class="upload-box" id="studentUploadBox">
+            <input type="file" id="rosterFileInput" hidden />
+
+            <div class="upload-actions">
+              <button type="button" id="selectCsvBtn" class="btn btn-outline">
+                Upload CSV
+              </button>
+              <button type="button" id="selectExcelBtn" class="btn btn-outline">
+                Upload Excel
+              </button>
+              <button type="button" id="importBtn" class="btn btn-primary" disabled>
+                Upload and Import
+              </button>
+            </div>
+
+            <p id="selectedFileDisplay" class="selected-file-text">
+              No file selected. Supported formats: .csv, .xlsx, .xls (max 5 MB).
+            </p>
+          </div>
+
+          <div id="importAlert" class="form-alert" role="status" aria-live="polite" hidden></div>
+
+          <div id="importSummarySection" class="import-summary-wrapper" hidden>
+            <div class="summary-grid">
+              <div class="summary-item">
+                <span class="summary-label">Total Rows</span>
+                <strong id="summaryTotal" class="summary-value">0</strong>
+              </div>
+              <div class="summary-item summary-item-success">
+                <span class="summary-label">Successfully Imported</span>
+                <strong id="summaryImported" class="summary-value">0</strong>
+              </div>
+              <div class="summary-item summary-item-warning">
+                <span class="summary-label">Duplicates / Conflicts</span>
+                <strong id="summaryDuplicates" class="summary-value">0</strong>
+              </div>
+              <div class="summary-item summary-item-danger">
+                <span class="summary-label">Invalid Records</span>
+                <strong id="summaryInvalid" class="summary-value">0</strong>
+              </div>
+            </div>
+
+            <div id="importIssuesContainer" class="issues-container" hidden>
+              <h3 id="importIssuesHeading" class="issues-heading">Row Issues</h3>
+              <div class="table-responsive">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Row</th>
+                      <th>Roll Number</th>
+                      <th>Email</th>
+                      <th>Status</th>
+                      <th>Reason</th>
+                    </tr>
+                  </thead>
+                  <tbody id="importIssuesBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div id="studentActionAlert" class="form-alert" role="status" aria-live="polite" hidden></div>
+
+          <div class="roster-toolbar">
+            <h3 class="roster-heading">Registered Student Roster</h3>
+            <form id="studentSearchForm" class="search-form" role="search">
+              <input
+                type="search"
+                id="studentSearchInput"
+                class="form-input search-input"
+                placeholder="Search by name, roll number, or email"
+                aria-label="Search students by name, roll number, or email"
+              />
+              <button type="submit" class="btn btn-secondary">Search</button>
+              <button type="button" id="clearSearchBtn" class="btn btn-outline" hidden>Clear</button>
+            </form>
+          </div>
+
+          <div class="bulk-action-bar">
+            <label class="checkbox-inline" style="font-size: 0.9rem;">
+              <input type="checkbox" id="selectAllStudentsCheckbox" />
+              <span>Select All Shown</span>
+            </label>
+            <span id="selectedStudentsCountLabel" class="auth-helper-note">0 selected</span>
+            <button type="button" id="removeSelectedStudentsBtn" class="btn btn-danger btn-sm" disabled>
+              Remove Selected Students
+            </button>
+          </div>
+
+          <div id="deleteStudentsConfirmBox" class="confirm-delete-box" hidden>
+            <p id="deleteStudentsConfirmText" class="confirm-delete-text"></p>
+            <p id="deleteStudentsActiveWarning" class="confirm-delete-warning" hidden></p>
+            <div class="quiz-form-actions">
+              <button type="button" id="confirmDeleteStudentsBtn" class="btn btn-danger btn-sm">
+                Confirm Removal
+              </button>
+              <button type="button" id="confirmCancelActiveAndDeleteStudentsBtn" class="btn btn-danger btn-sm" hidden>
+                Cancel Active Exams &amp; Remove
+              </button>
+              <button type="button" id="cancelDeleteStudentsBtn" class="btn btn-outline btn-sm">
+                Cancel
+              </button>
+            </div>
+          </div>
+
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th style="width: 42px;">Select</th>
+                  <th>Roll Number</th>
+                  <th>Name</th>
+                  <th>Email</th>
+                  <th>Import Status</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="studentTableBody">
+                <tr>
+                  <td colspan="6" class="table-empty">Loading student roster...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="pagination-bar">
+            <span id="paginationInfo" class="pagination-info">Showing 0 students</span>
+            <div class="pagination-controls">
+              <button type="button" id="prevPageBtn" class="btn btn-outline btn-sm" disabled>
+                Previous
+              </button>
+              <button type="button" id="nextPageBtn" class="btn btn-outline btn-sm" disabled>
+                Next
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section class="dashboard-card" aria-labelledby="importedCsvFilesHeading">
+          <div class="section-top-bar">
+            <div>
+              <h2 id="importedCsvFilesHeading" class="section-title">Imported CSV / Excel Files</h2>
+              <p class="section-subtitle">
+                Manage previously uploaded student roster files. Deleting a CSV file removes only the file and import record unless you explicitly confirm removing exclusive student accounts.
+              </p>
+            </div>
+            <div class="stat-pill" aria-live="polite">
+              <span class="stat-pill-label">Uploaded Files</span>
+              <strong id="totalImportFilesCount" class="stat-pill-value">0</strong>
+            </div>
+          </div>
+
+          <div id="studentImportsAlert" class="form-alert" role="status" aria-live="polite" hidden></div>
+
+          <div id="deleteImportConfirmBox" class="confirm-delete-box" hidden>
+            <p id="deleteImportConfirmText" class="confirm-delete-text"></p>
+            <label id="alsoRemoveImportStudentsLabel" class="checkbox-inline" style="font-size: 0.9rem;" hidden>
+              <input type="checkbox" id="alsoRemoveImportStudentsCheckbox" />
+              <span id="alsoRemoveImportStudentsText">Also remove students imported exclusively from this file</span>
+            </label>
+            <p id="deleteImportActiveWarning" class="confirm-delete-warning" hidden></p>
+            <div class="quiz-form-actions">
+              <button type="button" id="confirmDeleteImportBtn" class="btn btn-danger btn-sm">
+                Confirm Delete File
+              </button>
+              <button type="button" id="confirmDeleteImportCancelActiveBtn" class="btn btn-danger btn-sm" hidden>
+                Cancel Active Exams &amp; Delete
+              </button>
+              <button type="button" id="cancelDeleteImportBtn" class="btn btn-outline btn-sm">
+                Cancel
+              </button>
+            </div>
+          </div>
+
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Filename</th>
+                  <th>Upload Date &amp; Time</th>
+                  <th>Students Imported</th>
+                  <th>Import Status</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="studentImportsTableBody">
+                <tr>
+                  <td colspan="5" class="table-empty">Loading imported files...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <!-- Question Bank & Import Questions View -->
+      <div id="view-question-bank" class="admin-view" hidden>
+        <section class="dashboard-card" aria-labelledby="importQuestionsHeading">
+          <div class="section-top-bar">
+            <div>
+              <h2 id="importQuestionsHeading" class="section-title">Import Questions</h2>
+              <p class="section-subtitle">
+                Upload existing question files in <code>.csv</code>, <code>.xlsx</code>, <code>.xls</code>, <code>.pdf</code>, <code>.docx</code>, or <code>.txt</code> format, review extracted items, and approve them into the Question Bank.
+              </p>
+            </div>
+            <div class="stat-pill" aria-live="polite">
+              <span class="stat-pill-label">Question Bank</span>
+              <strong id="totalQuestionBankCount" class="stat-pill-value">0</strong>
+            </div>
+          </div>
+
+          <div class="upload-box">
+            <div class="options-form-grid" style="margin-bottom: 0.9rem; text-align: left;">
+              <div class="form-group">
+                <label for="questionImportMode" class="form-label">Question Set Action</label>
+                <select id="questionImportMode" class="form-input">
+                  <option value="new">Create New Question Set</option>
+                  <option value="existing">Add to Existing Question Set</option>
+                  <option value="replace">Replace Existing Question Set</option>
+                </select>
+              </div>
+              <div id="importNewSetTitleGroup" class="form-group">
+                <label for="importSetTitle" class="form-label">Question Set Title</label>
+                <input
+                  type="text"
+                  id="importSetTitle"
+                  class="form-input"
+                  maxlength="150"
+                  placeholder="e.g., Programming Basics Set"
+                />
+              </div>
+              <div id="importExistingSetGroup" class="form-group" hidden>
+                <label for="importTargetSetSelect" class="form-label">Target Question Set</label>
+                <select id="importTargetSetSelect" class="form-input"></select>
+              </div>
+            </div>
+            <div id="importNewSetDescGroup" class="form-group" style="margin-bottom: 0.9rem; text-align: left;">
+              <label for="importSetDescription" class="form-label">Set Description (Optional)</label>
+              <input
+                type="text"
+                id="importSetDescription"
+                class="form-input"
+                placeholder="Optional topic notes or syllabus details for this question set"
+              />
+            </div>
+            <div id="importReplaceNotice" class="form-alert alert-error" style="margin-bottom: 0.85rem; text-align: left;" hidden>
+              Replace mode will replace all active questions in the chosen set with the newly approved file. Historical student answers &amp; results remain preserved.
+            </div>
+
+            <input
+              type="file"
+              id="questionFileInput"
+              accept=".csv,.xlsx,.xls,.pdf,.docx,.txt"
+              hidden
+            />
+            <div class="upload-actions">
+              <button type="button" id="selectQuestionFileBtn" class="btn btn-outline">
+                Choose Question File
+              </button>
+              <button type="button" id="extractQuestionsBtn" class="btn btn-primary" disabled>
+                Extract Questions for Review
+              </button>
+            </div>
+            <p id="selectedQuestionFileDisplay" class="selected-file-text">
+              No file selected. Supported formats: .csv, .xlsx, .xls, .pdf, .docx, .txt (max 10 MB).
+            </p>
+          </div>
+
+          <div id="questionImportAlert" class="form-alert" role="status" aria-live="polite" hidden></div>
+
+          <div id="questionReviewSection" class="import-summary-wrapper" hidden>
+            <div class="summary-grid">
+              <div class="summary-item">
+                <span class="summary-label">Total Extracted</span>
+                <strong id="reviewTotalExtracted" class="summary-value">0</strong>
+              </div>
+              <div class="summary-item summary-item-success">
+                <span class="summary-label">Ready</span>
+                <strong id="reviewReadyCount" class="summary-value">0</strong>
+              </div>
+              <div class="summary-item summary-item-warning">
+                <span class="summary-label">Answer Required / Incomplete</span>
+                <strong id="reviewNeedsAttentionCount" class="summary-value">0</strong>
+              </div>
+              <div class="summary-item summary-item-danger">
+                <span class="summary-label">Selected to Import</span>
+                <strong id="reviewSelectedCount" class="summary-value">0</strong>
+              </div>
+            </div>
+
+            <div class="review-toolbar">
+              <div class="review-toolbar-actions">
+                <button type="button" id="selectAllValidBtn" class="btn btn-outline btn-sm">
+                  Select All Valid
+                </button>
+                <button type="button" id="deselectAllBtn" class="btn btn-outline btn-sm">
+                  Deselect All
+                </button>
+                <button type="button" id="assignDefaultMarksBtn" class="btn btn-outline btn-sm">
+                  Assign 1 Mark to Missing
+                </button>
+              </div>
+              <button type="button" id="approveQuestionsBtn" class="btn btn-primary">
+                Approve and Import Selected
+              </button>
+            </div>
+
+            <div id="reviewQuestionsList" class="review-list"></div>
+          </div>
+        </section>
+
+        <section class="dashboard-card" aria-labelledby="questionSetsHeading">
+          <div class="section-top-bar">
+            <div>
+              <h2 id="questionSetsHeading" class="section-title">Question Sets</h2>
+              <p class="section-subtitle">
+                Organize uploaded questions into named sets, view and edit questions inside each set, replace sets, or safely delete sets.
+              </p>
+            </div>
+            <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+              <div class="stat-pill" aria-live="polite">
+                <span class="stat-pill-label">Active Sets</span>
+                <strong id="totalQuestionSetsCount" class="stat-pill-value">0</strong>
+              </div>
+              <button type="button" id="toggleNewSetFormBtn" class="btn btn-secondary btn-sm">
+                + Create Empty Set
+              </button>
+            </div>
+          </div>
+
+          <div id="questionSetsAlert" class="form-alert" role="status" aria-live="polite" hidden></div>
+
+          <form id="createEmptySetForm" class="auth-form set-inline-box" hidden>
+            <div class="options-form-grid">
+              <div class="form-group">
+                <label for="newSetTitleInput" class="form-label">New Set Title</label>
+                <input type="text" id="newSetTitleInput" class="form-input" maxlength="150" required placeholder="e.g., Networking Set" />
+              </div>
+              <div class="form-group">
+                <label for="newSetDescInput" class="form-label">Description (Optional)</label>
+                <input type="text" id="newSetDescInput" class="form-input" placeholder="Optional set description" />
+              </div>
+            </div>
+            <div class="quiz-form-actions">
+              <button type="submit" id="saveNewSetBtn" class="btn btn-primary btn-sm">Create Set</button>
+              <button type="button" id="cancelNewSetBtn" class="btn btn-outline btn-sm">Cancel</button>
+            </div>
+          </form>
+
+          <div id="deleteSetConfirmBox" class="confirm-delete-box" hidden>
+            <p id="deleteSetConfirmText" class="confirm-delete-text"></p>
+            <p id="deleteSetUsageWarning" class="confirm-delete-warning" hidden></p>
+            <div class="quiz-form-actions">
+              <button type="button" id="confirmDeleteSetBtn" class="btn btn-danger btn-sm">
+                Confirm Delete Set
+              </button>
+              <button type="button" id="cancelDeleteSetBtn" class="btn btn-outline btn-sm">
+                Cancel
+              </button>
+            </div>
+          </div>
+
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Set Title</th>
+                  <th>Description</th>
+                  <th>Questions</th>
+                  <th>Used In Quizzes</th>
+                  <th>Updated</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="questionSetsTableBody">
+                <tr>
+                  <td colspan="6" class="table-empty">Loading question sets...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Opened Question Set Inspector & Question Editor -->
+          <div id="setInspectorPanel" class="quiz-details-panel" hidden>
+            <div class="section-top-bar" style="margin-bottom: 0.75rem;">
+              <div>
+                <span class="dashboard-badge">Question Set Details</span>
+                <h3 id="inspectorSetTitle" class="section-title" style="margin-top: 0.35rem;">Set</h3>
+                <p id="inspectorSetDescription" class="section-subtitle"></p>
+              </div>
+              <div class="quiz-form-actions">
+                <button type="button" id="inspectorEditSetMetaBtn" class="btn btn-outline btn-sm">Edit Title/Desc</button>
+                <button type="button" id="inspectorReplaceFileBtn" class="btn btn-secondary btn-sm">Replace With File</button>
+                <button type="button" id="closeSetInspectorBtn" class="btn btn-outline btn-sm">Close Set</button>
+              </div>
+            </div>
+
+            <div id="inspectorQuizUsageNotice" class="form-alert" role="status" hidden></div>
+            <div id="inspectorActionAlert" class="form-alert" role="status" hidden></div>
+
+            <form id="editSetMetaForm" class="auth-form set-inline-box" hidden>
+              <div class="options-form-grid">
+                <div class="form-group">
+                  <label for="editSetMetaTitle" class="form-label">Set Title</label>
+                  <input type="text" id="editSetMetaTitle" class="form-input" maxlength="150" required />
+                </div>
+                <div class="form-group">
+                  <label for="editSetMetaDesc" class="form-label">Description</label>
+                  <input type="text" id="editSetMetaDesc" class="form-input" />
+                </div>
+              </div>
+              <div class="quiz-form-actions">
+                <button type="submit" id="saveSetMetaBtn" class="btn btn-primary btn-sm">Save Set Details</button>
+                <button type="button" id="cancelSetMetaBtn" class="btn btn-outline btn-sm">Cancel</button>
+              </div>
+            </form>
+
+            <div id="deleteSetQuestionConfirmBox" class="confirm-delete-box" hidden>
+              <p id="deleteSetQuestionConfirmText" class="confirm-delete-text"></p>
+              <div class="quiz-form-actions">
+                <button type="button" id="confirmDeleteSetQuestionBtn" class="btn btn-danger btn-sm">Confirm Delete Question</button>
+                <button type="button" id="cancelDeleteSetQuestionBtn" class="btn btn-outline btn-sm">Cancel</button>
+              </div>
+            </div>
+
+            <form id="editSetQuestionForm" class="auth-form set-inline-box" hidden>
+              <h4 class="section-title" style="font-size: 1rem; margin-bottom: 0.5rem;">Edit Question</h4>
+              <div class="form-group">
+                <label for="editSetQText" class="form-label">Question Text</label>
+                <textarea id="editSetQText" class="form-input" rows="2" required></textarea>
+              </div>
+              <div class="options-form-grid">
+                <div class="form-group">
+                  <label for="editSetOptA" class="form-label">Option A</label>
+                  <input type="text" id="editSetOptA" class="form-input" required />
+                </div>
+                <div class="form-group">
+                  <label for="editSetOptB" class="form-label">Option B</label>
+                  <input type="text" id="editSetOptB" class="form-input" required />
+                </div>
+                <div class="form-group">
+                  <label for="editSetOptC" class="form-label">Option C</label>
+                  <input type="text" id="editSetOptC" class="form-input" required />
+                </div>
+                <div class="form-group">
+                  <label for="editSetOptD" class="form-label">Option D</label>
+                  <input type="text" id="editSetOptD" class="form-input" required />
+                </div>
+              </div>
+              <div class="options-form-grid">
+                <div class="form-group">
+                  <label for="editSetCorrectAns" class="form-label">Correct Answer</label>
+                  <select id="editSetCorrectAns" class="form-input" required>
+                    <option value="A">Option A</option>
+                    <option value="B">Option B</option>
+                    <option value="C">Option C</option>
+                    <option value="D">Option D</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="editSetMarks" class="form-label">Marks</label>
+                  <input type="number" id="editSetMarks" class="form-input" min="1" required />
+                </div>
+              </div>
+              <div class="quiz-form-actions">
+                <button type="submit" id="saveEditedSetQuestionBtn" class="btn btn-primary btn-sm">Save Changes</button>
+                <button type="button" id="cancelEditSetQuestionBtn" class="btn btn-outline btn-sm">Cancel</button>
+              </div>
+            </form>
+
+            <div class="table-responsive" style="margin-top: 0.75rem;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Question &amp; Options</th>
+                    <th>Answer</th>
+                    <th>Marks</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="inspectorQuestionsTableBody">
+                  <tr>
+                    <td colspan="5" class="table-empty">Select a set to view its questions.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <section class="dashboard-card" aria-labelledby="addSingleQuestionHeading">
+          <div class="section-header">
+            <h2 id="addSingleQuestionHeading" class="section-title">Add Question Manually</h2>
+            <p class="section-subtitle">Add an individual approved question directly into a Question Set.</p>
+          </div>
+
+          <div id="singleQuestionAlert" class="form-alert" role="status" aria-live="polite" hidden></div>
+
+          <form id="addSingleQuestionForm" class="auth-form">
+            <div class="form-group">
+              <label for="singleQuestionSetSelect" class="form-label">Question Set</label>
+              <select id="singleQuestionSetSelect" class="form-input"></select>
+            </div>
+            <div class="form-group">
+              <label for="singleQText" class="form-label">Question Text</label>
+              <textarea id="singleQText" class="form-input" rows="2" required placeholder="Enter question text"></textarea>
+            </div>
+            <div class="options-form-grid">
+              <div class="form-group">
+                <label for="singleOptA" class="form-label">Option A</label>
+                <input type="text" id="singleOptA" class="form-input" required />
+              </div>
+              <div class="form-group">
+                <label for="singleOptB" class="form-label">Option B</label>
+                <input type="text" id="singleOptB" class="form-input" required />
+              </div>
+              <div class="form-group">
+                <label for="singleOptC" class="form-label">Option C</label>
+                <input type="text" id="singleOptC" class="form-input" required />
+              </div>
+              <div class="form-group">
+                <label for="singleOptD" class="form-label">Option D</label>
+                <input type="text" id="singleOptD" class="form-input" required />
+              </div>
+            </div>
+            <div class="options-form-grid">
+              <div class="form-group">
+                <label for="singleCorrectAns" class="form-label">Correct Answer</label>
+                <select id="singleCorrectAns" class="form-input" required>
+                  <option value="">Select Answer</option>
+                  <option value="A">Option A</option>
+                  <option value="B">Option B</option>
+                  <option value="C">Option C</option>
+                  <option value="D">Option D</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="singleMarks" class="form-label">Marks</label>
+                <input type="number" id="singleMarks" class="form-input" min="1" value="1" required />
+              </div>
+            </div>
+            <div>
+              <button type="submit" id="saveSingleQuestionBtn" class="btn btn-secondary">
+                Add to Question Set
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <section class="dashboard-card" aria-labelledby="questionBankListHeading">
+          <div class="roster-toolbar">
+            <h2 id="questionBankListHeading" class="section-title">All Question Bank Questions</h2>
+            <form id="questionSearchForm" class="search-form" role="search">
+              <select id="questionBankSetFilter" class="form-input" aria-label="Filter by Question Set" style="max-width: 220px;">
+                <option value="">All Question Sets</option>
+              </select>
+              <input
+                type="search"
+                id="questionSearchInput"
+                class="form-input search-input"
+                placeholder="Search questions or options"
+                aria-label="Search Question Bank"
+              />
+              <button type="submit" class="btn btn-secondary">Search</button>
+              <button type="button" id="clearQuestionSearchBtn" class="btn btn-outline" hidden>Clear</button>
+            </form>
+          </div>
+
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Question Set</th>
+                  <th>Question</th>
+                  <th>Answer</th>
+                  <th>Marks</th>
+                </tr>
+              </thead>
+              <tbody id="questionBankTableBody">
+                <tr>
+                  <td colspan="5" class="table-empty">Loading Question Bank...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="pagination-bar">
+            <span id="questionPaginationInfo" class="pagination-info">Showing 0 questions</span>
+            <div class="pagination-controls">
+              <button type="button" id="prevQuestionPageBtn" class="btn btn-outline btn-sm" disabled>
+                Previous
+              </button>
+              <button type="button" id="nextQuestionPageBtn" class="btn btn-outline btn-sm" disabled>
+                Next
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Create / Edit Quiz View -->
+      <div id="view-create-quiz" class="admin-view" hidden>
+        <section class="dashboard-card" aria-labelledby="createQuizHeading">
+          <div class="section-top-bar">
+            <div>
+              <h2 id="createQuizHeading" class="section-title">Create Quiz</h2>
+              <p class="section-subtitle">
+                Configure a quiz from your approved Question Bank. Creating or publishing a quiz does not start student timers.
+              </p>
+            </div>
+            <div class="stat-pill" aria-live="polite">
+              <span class="stat-pill-label">Approved Questions</span>
+              <strong id="createQuizBankCount" class="stat-pill-value">0</strong>
+            </div>
+          </div>
+
+          <div id="createQuizAlert" class="form-alert" role="status" aria-live="polite" hidden></div>
+
+          <form id="createQuizForm" class="auth-form">
+            <div class="form-group">
+              <label for="quizTitle" class="form-label">Quiz Title</label>
+              <input type="text" id="quizTitle" class="form-input" required placeholder="e.g., Java Fundamentals Mid-Term" />
+            </div>
+
+            <div class="form-group">
+              <label for="quizDescription" class="form-label">Quiz Description (Optional)</label>
+              <textarea id="quizDescription" class="form-input" rows="2" placeholder="Optional instructions for students"></textarea>
+            </div>
+
+            <div class="options-form-grid">
+              <div class="form-group">
+                <label for="quizTotalQuestions" class="form-label">Number of Questions Per Student</label>
+                <input type="number" id="quizTotalQuestions" class="form-input" min="1" value="10" required />
+                <span id="quizPoolHint" class="auth-helper-note">Loading available Question Bank count...</span>
+              </div>
+
+              <div class="form-group">
+                <label for="quizDuration" class="form-label">Quiz Duration (Minutes)</label>
+                <input type="number" id="quizDuration" class="form-input" min="1" max="600" value="15" required />
+                <div class="duration-presets">
+                  <button type="button" class="btn btn-outline btn-sm duration-preset-btn" data-duration="10">10 mins</button>
+                  <button type="button" class="btn btn-outline btn-sm duration-preset-btn" data-duration="15">15 mins</button>
+                  <button type="button" class="btn btn-outline btn-sm duration-preset-btn" data-duration="30">30 mins</button>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label for="quizMarksPerQuestion" class="form-label">Marks Per Question</label>
+                <input type="number" id="quizMarksPerQuestion" class="form-input" min="1" value="1" />
+                <label class="checkbox-inline" style="margin-top: 0.35rem; font-weight: 500; font-size: 0.85rem;">
+                  <input type="checkbox" id="quizUseBankMarks" />
+                  <span>Use individual Question Bank marks instead</span>
+                </label>
+              </div>
+
+              <div class="form-group">
+                <label for="quizTotalMarks" class="form-label">Total Marks (Auto-Calculated)</label>
+                <input type="number" id="quizTotalMarks" class="form-input" min="1" readonly />
+              </div>
+
+              <div class="form-group">
+                <label for="quizMaxAttempts" class="form-label">Maximum Attempts Per Student</label>
+                <input type="number" id="quizMaxAttempts" class="form-input" min="1" max="20" value="1" required />
+              </div>
+
+              <div class="form-group">
+                <label for="quizInitialStatus" class="form-label">Quiz Status</label>
+                <select id="quizInitialStatus" class="form-input">
+                  <option value="draft">Draft (Not visible to students)</option>
+                  <option value="published">Published (Visible on Student Dashboard)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label for="quizPoolModeSelect" class="form-label">Question Pool Source</label>
+              <select id="quizPoolModeSelect" class="form-input">
+                <option value="all">All Available Question Sets (Combine Everything)</option>
+                <option value="sets">Combine Specific Question Set(s)</option>
+                <option value="manual">Select Specific Questions from Set(s)</option>
+              </select>
+              <div class="pool-summary-bar">
+                <span>Final Selected Pool Size: <strong id="quizSelectedPoolCountBadge">0</strong> question(s)</span>
+                <span id="quizSelectedSetsSummary" class="auth-helper-note"></span>
+              </div>
+            </div>
+
+            <div id="quizSetsSelectionContainer" class="custom-pool-box" hidden>
+              <div class="review-toolbar" style="margin-bottom: 0.65rem;">
+                <p class="form-label" style="margin: 0;">Select One or More Question Sets to Combine</p>
+                <div class="review-toolbar-actions">
+                  <button type="button" id="quizSelectAllSetsBtn" class="btn btn-outline btn-sm">Select All Sets</button>
+                  <button type="button" id="quizDeselectAllSetsBtn" class="btn btn-outline btn-sm">Deselect All Sets</button>
+                </div>
+              </div>
+              <div id="quizSetsChecklist" class="pool-checklist"></div>
+            </div>
+
+            <div id="quizCustomPoolContainer" class="custom-pool-box" hidden>
+              <div class="review-toolbar" style="margin-bottom: 0.65rem;">
+                <p class="form-label" style="margin: 0;">Select Individual Questions (Grouped by Selected Sets)</p>
+                <div class="review-toolbar-actions">
+                  <button type="button" id="quizSelectAllPoolQuestionsBtn" class="btn btn-outline btn-sm">Select All Shown</button>
+                  <button type="button" id="quizDeselectAllPoolQuestionsBtn" class="btn btn-outline btn-sm">Deselect All Shown</button>
+                </div>
+              </div>
+              <div id="quizPoolChecklist" class="pool-checklist"></div>
+            </div>
+
+            <div class="quiz-form-actions">
+              <button type="button" id="previewQuizBtn" class="btn btn-outline">
+                Preview Quiz
+              </button>
+              <button type="submit" id="createQuizSubmitBtn" class="btn btn-primary">
+                Save Quiz
+              </button>
+              <button type="button" id="cancelEditQuizBtn" class="btn btn-outline" hidden>
+                Cancel Edit
+              </button>
+            </div>
+          </form>
+
+          <div id="quizPreviewPanel" class="quiz-preview-box" hidden>
+            <div class="section-header">
+              <span class="dashboard-badge">Quiz Preview</span>
+              <h3 class="section-title">Review Quiz Configuration</h3>
+            </div>
+            <div class="student-summary-grid">
+              <div class="student-meta-item">
+                <span class="student-meta-label">Quiz Title</span>
+                <strong id="previewQuizTitle" class="student-meta-value">-</strong>
+              </div>
+              <div class="student-meta-item">
+                <span class="student-meta-label">Questions Per Student</span>
+                <strong id="previewQuizQuestions" class="student-meta-value">-</strong>
+              </div>
+              <div class="student-meta-item">
+                <span class="student-meta-label">Duration</span>
+                <strong id="previewQuizDuration" class="student-meta-value">-</strong>
+              </div>
+              <div class="student-meta-item">
+                <span class="student-meta-label">Total Marks</span>
+                <strong id="previewQuizTotalMarks" class="student-meta-value">-</strong>
+              </div>
+              <div class="student-meta-item">
+                <span class="student-meta-label">Available Question Bank</span>
+                <strong id="previewQuizBankCount" class="student-meta-value">-</strong>
+              </div>
+              <div class="student-meta-item">
+                <span class="student-meta-label">Status &amp; Max Attempts</span>
+                <strong id="previewQuizStatus" class="student-meta-value">-</strong>
+              </div>
+            </div>
+            <div class="quiz-form-actions" style="margin-top: 1rem;">
+              <button type="button" id="editFromPreviewBtn" class="btn btn-outline">
+                Edit Configuration
+              </button>
+              <button type="button" id="confirmSaveQuizBtn" class="btn btn-primary">
+                Confirm and Save Quiz
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Manage Quizzes View -->
+      <div id="view-manage-quizzes" class="admin-view" hidden>
+        <section class="dashboard-card" aria-labelledby="manageQuizzesHeading">
+          <div class="section-header">
+            <h2 id="manageQuizzesHeading" class="section-title">Manage Quizzes</h2>
+            <p class="section-subtitle">
+              View quiz details, edit or delete drafts, and publish or unpublish quizzes safely.
+            </p>
+          </div>
+
+          <div id="manageQuizzesAlert" class="form-alert" role="status" aria-live="polite" hidden></div>
+
+          <div id="deleteQuizConfirmBox" class="confirm-delete-box" hidden>
+            <p id="deleteQuizConfirmText" class="confirm-delete-text"></p>
+            <div class="table-actions">
+              <button type="button" id="confirmDeleteQuizBtn" class="btn btn-primary btn-sm">
+                Confirm Delete
+              </button>
+              <button type="button" id="cancelDeleteQuizBtn" class="btn btn-outline btn-sm">
+                Cancel
+              </button>
+            </div>
+          </div>
+
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Title</th>
+                  <th>Per Student</th>
+                  <th>Duration</th>
+                  <th>Total Marks</th>
+                  <th>Max Attempts</th>
+                  <th>Status</th>
+                  <th>Created Date</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="manageQuizzesTableBody">
+                <tr>
+                  <td colspan="8" class="table-empty">Loading quizzes...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div id="quizDetailsPanel" class="quiz-details-panel" hidden>
+            <div class="section-top-bar">
+              <div>
+                <span class="dashboard-badge">Quiz Details</span>
+                <h3 id="detailQuizTitle" class="section-title">-</h3>
+                <p id="detailQuizDescription" class="section-subtitle">-</p>
+              </div>
+              <button type="button" id="closeQuizDetailsBtn" class="btn btn-outline btn-sm">
+                Close Details
+              </button>
+            </div>
+            <div class="student-summary-grid">
+              <div class="student-meta-item">
+                <span class="student-meta-label">Questions Per Student</span>
+                <strong id="detailQuizQuestions" class="student-meta-value">-</strong>
+              </div>
+              <div class="student-meta-item">
+                <span class="student-meta-label">Duration</span>
+                <strong id="detailQuizDuration" class="student-meta-value">-</strong>
+              </div>
+              <div class="student-meta-item">
+                <span class="student-meta-label">Total Marks</span>
+                <strong id="detailQuizMarks" class="student-meta-value">-</strong>
+              </div>
+              <div class="student-meta-item">
+                <span class="student-meta-label">Max Attempts</span>
+                <strong id="detailQuizMaxAttempts" class="student-meta-value">-</strong>
+              </div>
+              <div class="student-meta-item">
+                <span class="student-meta-label">Eligible Pool Size</span>
+                <strong id="detailQuizPoolSize" class="student-meta-value">-</strong>
+              </div>
+              <div class="student-meta-item">
+                <span class="student-meta-label">Status &amp; Attempts</span>
+                <strong id="detailQuizStatus" class="student-meta-value">-</strong>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div id="view-results" class="admin-view" hidden>
+        <section class="dashboard-card" aria-labelledby="resultsHeading">
+          <div class="section-header">
+            <span class="dashboard-badge">Evaluation, Audit &amp; Release</span>
+            <h2 id="resultsHeading" class="section-title">Admin Results Dashboard</h2>
+            <p class="section-subtitle">
+              Inspect quiz-level summaries, student attempt scores, detailed answer reviews, violation audit logs, and release controls.
+            </p>
+          </div>
+
+          <div id="resultsAlert" class="form-alert" role="alert" hidden></div>
+
+          <!-- Overview Cards -->
+          <div class="admin-results-overview-grid" style="margin-bottom: 1.5rem;">
+            <article class="stat-card">
+              <span class="stat-label">Students Attempted</span>
+              <strong id="overviewAttemptedStudents" class="stat-value">0</strong>
+            </article>
+            <article class="stat-card">
+              <span class="stat-label">Submitted Attempts</span>
+              <strong id="overviewSubmittedAttempts" class="stat-value">0</strong>
+            </article>
+            <article class="stat-card">
+              <span class="stat-label">Cancelled Attempts</span>
+              <strong id="overviewCancelledAttempts" class="stat-value">0</strong>
+            </article>
+            <article class="stat-card">
+              <span class="stat-label">Average Score</span>
+              <strong id="overviewAverageScore" class="stat-value">0 (0%)</strong>
+            </article>
+            <article class="stat-card">
+              <span class="stat-label">Quizzes With Results</span>
+              <strong id="overviewQuizzesWithResults" class="stat-value">0</strong>
+            </article>
+          </div>
+
+          <!-- Quiz Results & Release List -->
+          <h3 class="section-subtitle" style="font-weight: 700; color: #1e3a8a; margin-bottom: 0.75rem;">
+            Quiz Results &amp; Release Controls
+          </h3>
+          <div class="table-responsive" style="margin-bottom: 1.5rem;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Quiz Title</th>
+                  <th>Quiz Status</th>
+                  <th>Assigned / Attempted Students</th>
+                  <th>Submitted</th>
+                  <th>Cancelled</th>
+                  <th>Release Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="adminQuizReleaseTableBody">
+                <tr>
+                  <td colspan="7" class="table-empty">Loading quizzes...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Search & Filter Controls -->
+          <div class="results-filter-bar" style="margin-bottom: 0.9rem;">
+            <div class="results-filter-group">
+              <label for="resultsQuizFilter" class="results-filter-label">Quiz:</label>
+              <select id="resultsQuizFilter" class="form-input results-filter-control">
+                <option value="">All Quizzes</option>
+              </select>
+            </div>
+            <div class="results-filter-group">
+              <label for="resultsStatusFilter" class="results-filter-label">Status:</label>
+              <select id="resultsStatusFilter" class="form-input results-filter-control">
+                <option value="">All Statuses</option>
+                <option value="submitted">Submitted</option>
+                <option value="auto_submitted">Expired (Auto-Submitted)</option>
+                <option value="cancelled">Cancelled</option>
+                <option value="in_progress">In Progress</option>
+              </select>
+            </div>
+            <div class="results-filter-group results-search-group">
+              <label for="resultsSearchInput" class="results-filter-label">Search:</label>
+              <input
+                type="search"
+                id="resultsSearchInput"
+                class="form-input results-filter-control"
+                placeholder="Student name or roll number..."
+              />
+              <button type="button" id="resultsSearchBtn" class="btn btn-primary btn-sm">
+                Search
+              </button>
+              <button type="button" id="clearResultsFilterBtn" class="btn btn-outline btn-sm">
+                Reset
+              </button>
+            </div>
+            <button type="button" id="refreshResultsBtn" class="btn btn-outline btn-sm">
+              Refresh
+            </button>
+            <button type="button" id="exportResultsCsvBtn" class="btn btn-secondary btn-sm">
+              Export CSV
+            </button>
+          </div>
+
+          <p id="selectedQuizResultsLabel" class="section-subtitle" style="margin-bottom: 0.65rem; font-weight: 600;">
+            Showing results for: All Quizzes
+          </p>
+          <p id="adminResultsLoading" class="loading-text" hidden>Loading student results...</p>
+
+          <!-- Student Results Table -->
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Student</th>
+                  <th>Roll Number</th>
+                  <th>Email</th>
+                  <th>Quiz</th>
+                  <th>Status</th>
+                  <th>Total Qs</th>
+                  <th>Correct</th>
+                  <th>Wrong</th>
+                  <th>Unanswered</th>
+                  <th>Marks</th>
+                  <th>Percentage</th>
+                  <th>Violations</th>
+                  <th>Submitted At</th>
+                  <th>Release</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="adminResultsTableBody">
+                <tr>
+                  <td colspan="15" class="table-empty">Loading results...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Detailed Answer Review & Violation Audit Panel -->
+          <div id="adminResultDetailPanel" class="question-review-panel" style="margin-top: 1.5rem;" hidden>
+            <div class="review-toolbar" style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.75rem; margin-bottom: 1rem;">
+              <div>
+                <h3 id="adminResultDetailTitle" class="section-title" style="margin: 0; font-size: 1.1rem;">
+                  Detailed Attempt Evaluation
+                </h3>
+                <p id="adminResultDetailMeta" class="section-subtitle" style="margin: 0.25rem 0 0;"></p>
+              </div>
+              <button type="button" id="closeAdminResultDetailBtn" class="btn btn-outline btn-sm">
+                Close Details
+              </button>
+            </div>
+
+            <div id="adminResultCancelledBanner" class="form-alert alert-error" style="margin-bottom: 1rem;" hidden></div>
+
+            <h4 class="section-subtitle" style="font-weight: 700; color: #1e3a8a; margin-bottom: 0.5rem;">
+              Violation Audit History
+            </h4>
+            <div id="adminResultDetailViolations" class="result-review-list" style="margin-bottom: 1.25rem;"></div>
+
+            <h4 class="section-subtitle" style="font-weight: 700; color: #1e3a8a; margin-bottom: 0.5rem;">
+              Question-by-Question Answer Review
+            </h4>
+            <div id="adminResultDetailQuestions" class="result-review-list"></div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p class="footer-institution">Hindustan Institute of Technology and Science (HITS)</p>
+      <p class="footer-meta">HITS Secure Quiz Portal &middot; Online Examination System</p>
+    </div>
+  </footer>
+
+  <script src="/js/admin-dashboard.js"></script>
+</body>
+</html>

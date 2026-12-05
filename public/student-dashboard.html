@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Student Dashboard - HITS Secure Quiz Portal" />
+  <title>Student Dashboard | HITS Secure Quiz Portal</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="/student-dashboard.html" class="brand">
+        <span class="brand-badge" aria-hidden="true">HITS</span>
+        <span class="brand-text">
+          <span class="brand-title">HITS Secure Quiz Portal</span>
+          <span class="brand-subtitle">Hindustan Institute of Technology and Science</span>
+        </span>
+      </a>
+
+      <button
+        type="button"
+        class="nav-toggle"
+        id="navToggle"
+        aria-label="Toggle navigation menu"
+        aria-expanded="false"
+        aria-controls="primaryNav"
+      >
+        <span class="nav-toggle-bar"></span>
+        <span class="nav-toggle-bar"></span>
+        <span class="nav-toggle-bar"></span>
+      </button>
+
+      <nav class="primary-nav" id="primaryNav" aria-label="Student dashboard navigation">
+        <ul class="nav-list">
+          <li><a href="#welcomeSection" class="nav-link active">Dashboard</a></li>
+          <li><a href="#availableQuizzesSection" class="nav-link">Available Quizzes</a></li>
+          <li><a href="#myResultsSection" class="nav-link">My Results</a></li>
+          <li><a href="#myProfileSection" class="nav-link">My Profile</a></li>
+          <li>
+            <button type="button" id="studentLogoutBtn" class="nav-link nav-link-cta nav-btn-logout">
+              Logout
+            </button>
+          </li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main class="dashboard-section">
+    <div class="container dashboard-stack">
+      <div id="dashboardError" class="form-alert form-alert-error" role="alert" hidden></div>
+
+      <!-- Welcome Section -->
+      <section id="welcomeSection" class="dashboard-card" aria-labelledby="welcomeHeading">
+        <div class="dashboard-header">
+          <div>
+            <span class="dashboard-badge">Student Dashboard</span>
+            <h1 id="welcomeHeading" class="dashboard-title">Welcome</h1>
+            <p class="dashboard-meta">
+              Roll Number: <strong id="welcomeRollNumber">-</strong>
+            </p>
+          </div>
+        </div>
+        <p class="dashboard-placeholder-body">
+          Welcome to the Hindustan Institute of Technology and Science (HITS) online quiz portal.
+          View scheduled examinations, monitor your progress, and review completed quiz results from this dashboard.
+        </p>
+
+        <!-- Summary Cards -->
+        <div class="student-summary-grid" aria-label="Quiz overview summary">
+          <div class="summary-card">
+            <span class="summary-card-label">Available Quizzes</span>
+            <strong id="availableQuizzesCount" class="summary-card-value">0</strong>
+          </div>
+          <div class="summary-card">
+            <span class="summary-card-label">Completed Quizzes</span>
+            <strong id="completedQuizzesCount" class="summary-card-value">0</strong>
+          </div>
+          <div class="summary-card">
+            <span class="summary-card-label">Pending Quizzes</span>
+            <strong id="pendingQuizzesCount" class="summary-card-value">0</strong>
+          </div>
+        </div>
+      </section>
+
+      <!-- Available Quizzes Section -->
+      <section id="availableQuizzesSection" class="dashboard-card" aria-labelledby="availableQuizzesHeading">
+        <div class="section-header">
+          <h2 id="availableQuizzesHeading" class="section-title">Available Quizzes</h2>
+          <p class="section-subtitle">Published examinations open for your account.</p>
+        </div>
+
+        <div id="quizzesListContainer" class="dashboard-list-container">
+          <div class="empty-state-box" id="quizzesEmptyState">
+            <p class="empty-state-title">No quizzes are available right now.</p>
+            <p class="empty-state-text">
+              Published quizzes assigned by your faculty will appear here when scheduled.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- My Results Section -->
+      <section id="myResultsSection" class="dashboard-card" aria-labelledby="myResultsHeading">
+        <div class="section-header">
+          <h2 id="myResultsHeading" class="section-title">My Results</h2>
+          <p class="section-subtitle">Scores and submission history for completed examinations.</p>
+        </div>
+
+        <div id="resultsListContainer" class="dashboard-list-container">
+          <div class="empty-state-box" id="resultsEmptyState">
+            <p class="empty-state-title">You haven't completed any quizzes yet.</p>
+            <p class="empty-state-text">
+              Your submitted quiz scores and completion timestamps will appear here once you complete an exam.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- My Profile Section -->
+      <section id="myProfileSection" class="dashboard-card" aria-labelledby="myProfileHeading">
+        <div class="section-header">
+          <h2 id="myProfileHeading" class="section-title">My Profile</h2>
+          <p class="section-subtitle">Registered academic profile information (read-only).</p>
+        </div>
+
+        <div class="student-meta-list">
+          <div class="student-meta-item">
+            <span class="student-meta-label">Full Name</span>
+            <strong id="profileName" class="student-meta-value">-</strong>
+          </div>
+          <div class="student-meta-item">
+            <span class="student-meta-label">Roll Number</span>
+            <strong id="profileRollNumber" class="student-meta-value">-</strong>
+          </div>
+          <div class="student-meta-item">
+            <span class="student-meta-label">College Email</span>
+            <strong id="profileEmail" class="student-meta-value">-</strong>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p class="footer-institution">Hindustan Institute of Technology and Science (HITS)</p>
+      <p class="footer-meta">HITS Secure Quiz Portal &middot; Online Examination System</p>
+    </div>
+  </footer>
+
+  <script src="/js/main.js"></script>
+  <script src="/js/student-dashboard.js"></script>
+</body>
+</html>

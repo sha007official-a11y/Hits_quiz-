@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: hits-secure-quiz-portal
+    runtime: node
+    plan: starter
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: false
+    disk:
+      name: hits-quiz-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: DB_PATH
+        value: /var/data/hits_quiz.db
+      - key: ROSTER_UPLOAD_DIR
+        value: /var/data/uploads/rosters
+      - key: UPLOAD_TMP_DIR
+        value: /var/data/uploads/tmp
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: ADMIN_USERNAME
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
