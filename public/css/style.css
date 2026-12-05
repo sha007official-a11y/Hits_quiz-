@@ -94,6 +94,15 @@ a {
   flex-shrink: 0;
 }
 
+.brand-logo {
+  display: block;
+  height: 30px;
+  width: auto;
+  max-width: 118px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
 .brand-text {
   display: flex;
   flex-direction: column;
@@ -101,15 +110,31 @@ a {
 }
 
 .brand-title {
-  font-size: 1rem;
+  font-size: 0.95rem;
   font-weight: 700;
-  line-height: 1.25;
+  line-height: 1.2;
 }
 
 .brand-subtitle {
+  display: none;
   font-size: 0.75rem;
   color: #c8d6eb;
   line-height: 1.25;
+}
+
+@media (min-width: 520px) {
+  .brand-logo {
+    height: 34px;
+    max-width: 136px;
+  }
+
+  .brand-title {
+    font-size: 1rem;
+  }
+
+  .brand-subtitle {
+    display: block;
+  }
 }
 
 .nav-toggle {
@@ -453,6 +478,11 @@ a {
     gap: 0.5rem;
   }
 
+  .brand-logo {
+    height: 38px;
+    max-width: 155px;
+  }
+
   .brand-title {
     font-size: 1.125rem;
   }
@@ -499,6 +529,22 @@ a {
 
 .auth-header {
   margin-bottom: 1.5rem;
+}
+
+.auth-logo-wrap {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 1rem;
+  padding-bottom: 0.85rem;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.auth-logo {
+  display: block;
+  height: 44px;
+  width: auto;
+  max-width: 100%;
+  object-fit: contain;
 }
 
 .auth-eyebrow {

@@ -231,7 +231,7 @@ app.get('/', (req, res) => {
 });
 
 app.get('/favicon.ico', (req, res) => {
-  res.status(204).end();
+  res.sendFile(path.join(__dirname, 'public', 'assets', 'favicon.ico'));
 });
 
 app.get('/admin', (req, res) => {
