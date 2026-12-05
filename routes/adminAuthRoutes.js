@@ -100,9 +100,9 @@ router.get('/me', requireAdminAuth, (req, res) => {
   });
 });
 
-router.get('/dashboard', requireAdminAuth, (req, res, next) => {
+router.get('/dashboard', requireAdminAuth, async (req, res, next) => {
   try {
-    const dashboard = getAdminDashboardSummary();
+    const dashboard = await getAdminDashboardSummary();
     return res.status(200).json({
       status: 'ok',
       admin: {

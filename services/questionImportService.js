@@ -4,7 +4,7 @@ const { parse: parseCsv } = require('csv-parse/sync');
 const XLSX = require('xlsx');
 const mammoth = require('mammoth');
 const { PDFParse } = require('pdf-parse');
-const { db } = require('../config/database');
+const { queryAll, queryOne, withTransaction } = require('../config/database');
 const {
   normalizeQuestionTextKey,
   resolveOrCreateTargetSet,
@@ -13,24 +13,6 @@ const {
 
 const VALID_ANSWERS = new Set(['A', 'B', 'C', 'D']);
 
-const insertBankQuestionStmt = db.prepare(
-  `INSERT INTO questions
-     (quiz_id, question_set_id, question_text, option_a, option_b, option_c, option_d, correct_answer, marks, status)
-   VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, 'approved')`
-);
-
-const touchQuestionSetUpdatedStmt = db.prepare(
-  `UPDATE question_sets SET updated_at = datetime('now') WHERE id = ?`
-);
-
-const countAllQuestionsStmt = db.prepare(
-  `SELECT COUNT(*) AS total
-   FROM questions q
-   LEFT JOIN question_sets qs ON qs.id = q.question_set_id
-   WHERE q.status = 'approved'
-     AND (q.question_set_id IS NULL OR qs.is_archived = 0)`
-);
-
 function createImportError(message, extra = {}) {
   const err = new Error(message);
   err.status = 400;
@@ -38,48 +20,52 @@ function createImportError(message, extra = {}) {
   return err;
 }
 
+function getFileBuffer(fileOrPath) {
+  if (Buffer.isBuffer(fileOrPath)) {
+    return fileOrPath;
+  }
+  if (typeof fileOrPath === 'string') {
+    return fs.readFileSync(fileOrPath);
+  }
+  throw createImportError('Uploaded file data is missing.');
+}
+
 /**
  * Validates file signature / magic bytes against the declared extension.
  */
-function validateQuestionFileFormat(filePath, ext) {
-  const stats = fs.statSync(filePath);
-  if (stats.size === 0) {
+function validateQuestionFileFormat(fileOrPath, ext) {
+  const buf = getFileBuffer(fileOrPath);
+  if (buf.length === 0) {
     throw createImportError('The uploaded file is empty.');
   }
 
-  const fd = fs.openSync(filePath, 'r');
-  const buf = Buffer.alloc(Math.min(stats.size, 8192));
-  try {
-    fs.readSync(fd, buf, 0, buf.length, 0);
-  } finally {
-    fs.closeSync(fd);
-  }
+  const head = buf.subarray(0, Math.min(buf.length, 8192));
 
   const isZip =
-    buf.length >= 4 &&
-    buf[0] === 0x50 &&
-    buf[1] === 0x4b &&
-    (buf[2] === 0x03 || buf[2] === 0x05 || buf[2] === 0x07) &&
-    (buf[3] === 0x04 || buf[3] === 0x06 || buf[3] === 0x08);
+    head.length >= 4 &&
+    head[0] === 0x50 &&
+    head[1] === 0x4b &&
+    (head[2] === 0x03 || head[2] === 0x05 || head[2] === 0x07) &&
+    (head[3] === 0x04 || head[3] === 0x06 || head[3] === 0x08);
 
   const isOle2 =
-    buf.length >= 8 &&
-    buf[0] === 0xd0 &&
-    buf[1] === 0xcf &&
-    buf[2] === 0x11 &&
-    buf[3] === 0xe0 &&
-    buf[4] === 0xa1 &&
-    buf[5] === 0xb1 &&
-    buf[6] === 0x1a &&
-    buf[7] === 0xe1;
+    head.length >= 8 &&
+    head[0] === 0xd0 &&
+    head[1] === 0xcf &&
+    head[2] === 0x11 &&
+    head[3] === 0xe0 &&
+    head[4] === 0xa1 &&
+    head[5] === 0xb1 &&
+    head[6] === 0x1a &&
+    head[7] === 0xe1;
 
   const isPdf =
-    buf.length >= 5 &&
-    buf[0] === 0x25 &&
-    buf[1] === 0x50 &&
-    buf[2] === 0x44 &&
-    buf[3] === 0x46 &&
-    buf[4] === 0x2d;
+    head.length >= 5 &&
+    head[0] === 0x25 &&
+    head[1] === 0x50 &&
+    head[2] === 0x44 &&
+    head[3] === 0x46 &&
+    head[4] === 0x2d;
 
   if (ext === '.xlsx' || ext === '.docx') {
     if (!isZip) {
@@ -87,7 +73,7 @@ function validateQuestionFileFormat(filePath, ext) {
         `Invalid ${ext} file format. File contents do not match an Office Open XML document.`
       );
     }
-    return;
+    return buf;
   }
 
   if (ext === '.xls') {
@@ -96,7 +82,7 @@ function validateQuestionFileFormat(filePath, ext) {
         'Invalid .xls file format. File contents do not match a legacy Excel (.xls) workbook.'
       );
     }
-    return;
+    return buf;
   }
 
   if (ext === '.pdf') {
@@ -105,16 +91,16 @@ function validateQuestionFileFormat(filePath, ext) {
         'Invalid .pdf file format. File contents do not match a valid PDF document.'
       );
     }
-    return;
+    return buf;
   }
 
   if (ext === '.csv' || ext === '.txt') {
-    if (isZip || isOle2 || isPdf || buf.includes(0x00)) {
+    if (isZip || isOle2 || isPdf || head.includes(0x00)) {
       throw createImportError(
         `Invalid ${ext} file format. Binary content is not allowed in a ${ext} file.`
       );
     }
-    return;
+    return buf;
   }
 
   throw createImportError(
@@ -195,9 +181,9 @@ function finalizeExtractedQuestion(candidate, fallbackIndex) {
   };
 }
 
-function readStructuredSpreadsheetRows(filePath, ext) {
+function readStructuredSpreadsheetRows(buffer, ext) {
   if (ext === '.csv') {
-    const rawText = fs.readFileSync(filePath, 'utf8');
+    const rawText = buffer.toString('utf8');
     if (!rawText.trim()) {
       throw createImportError('The uploaded CSV file contains no data.');
     }
@@ -216,7 +202,8 @@ function readStructuredSpreadsheetRows(filePath, ext) {
 
   let workbook;
   try {
-    workbook = XLSX.readFile(filePath, {
+    workbook = XLSX.read(buffer, {
+      type: 'buffer',
       raw: false,
       cellText: true,
       cellDates: false,
@@ -294,8 +281,8 @@ function mapStructuredHeaders(headerRow) {
   return indexMap;
 }
 
-function extractQuestionsFromSpreadsheet(filePath, ext) {
-  const rows = readStructuredSpreadsheetRows(filePath, ext);
+function extractQuestionsFromSpreadsheet(buffer, ext) {
+  const rows = readStructuredSpreadsheetRows(buffer, ext);
   if (!rows.length) {
     throw createImportError('The uploaded spreadsheet is empty.');
   }
@@ -333,11 +320,7 @@ function extractQuestionsFromSpreadsheet(filePath, ext) {
   return extracted;
 }
 
-/**
- * Splits lines containing inline options like "A. Foo  B. Bar  C. Baz  D. Qux".
- */
 function expandInlineTokens(line) {
-  // Split before option markers B/C/D when multiple options sit on one line
   return line
     .replace(/\s+(?=(?:\(?[B-D]\)|[B-D][.)])\s+)/gi, '\n')
     .replace(/\s+(?=(?:Correct\s*Answer|Answer|Ans|Marks?)\s*[:.-])/gi, '\n')
@@ -356,10 +339,6 @@ function extractInlineMarks(text) {
   return { cleaned, marks: foundMarks };
 }
 
-/**
- * Deterministic question-paper parser for TXT, DOCX, and PDF text.
- * Never invents missing answers or options.
- */
 function parseQuestionPaperText(rawText) {
   const normalizedText = String(rawText || '')
     .replace(/\r\n/g, '\n')
@@ -382,7 +361,7 @@ function parseQuestionPaperText(rawText) {
 
   const questions = [];
   let current = null;
-  let activeField = null; // 'question' | 'A' | 'B' | 'C' | 'D'
+  let activeField = null;
 
   const qStartRegex =
     /^(?:Q(?:uestion)?\s*\.?\s*(\d+)|(\d+))\s*(?:[.):-])\s*(.+)$/i;
@@ -413,8 +392,6 @@ function parseQuestionPaperText(rawText) {
 
     const qMatch = line.match(qStartRegex);
     if (qMatch) {
-      // Avoid mistaking "1." inside an already started question if options haven't appeared?
-      // Question numbers start a new block cleanly.
       flushCurrent();
       const qNum = qMatch[1] || qMatch[2];
       const { cleaned, marks } = extractInlineMarks(qMatch[3]);
@@ -467,7 +444,6 @@ function parseQuestionPaperText(rawText) {
       continue;
     }
 
-    // Continuation line for multi-line question text or option text
     const { cleaned, marks } = extractInlineMarks(line);
     if (marks !== null && current.marks === null) {
       current.marks = marks;
@@ -484,18 +460,17 @@ function parseQuestionPaperText(rawText) {
   return questions;
 }
 
-async function extractTextFromDocument(filePath, ext) {
+async function extractTextFromDocument(buffer, ext) {
   if (ext === '.txt') {
-    return fs.readFileSync(filePath, 'utf8');
+    return buffer.toString('utf8');
   }
 
   if (ext === '.docx') {
-    const result = await mammoth.extractRawText({ path: filePath });
+    const result = await mammoth.extractRawText({ buffer });
     return result.value || '';
   }
 
   if (ext === '.pdf') {
-    const buffer = fs.readFileSync(filePath);
     const parser = new PDFParse({ data: buffer });
     try {
       const result = await parser.getText();
@@ -519,18 +494,17 @@ async function extractTextFromDocument(filePath, ext) {
 }
 
 /**
- * Extracts questions from CSV, XLSX, XLS, PDF, DOCX, or TXT for admin review.
- * Does not persist to the Question Bank until reviewed and approved.
+ * Extracts questions from CSV, XLSX, XLS, PDF, DOCX, or TXT buffers for admin review.
  */
-async function extractQuestionsFromFile(filePath, originalName, options = {}) {
-  const ext = path.extname(originalName || filePath || '').toLowerCase();
-  validateQuestionFileFormat(filePath, ext);
+async function extractQuestionsFromFile(fileOrPath, originalName, options = {}) {
+  const ext = path.extname(originalName || (typeof fileOrPath === 'string' ? fileOrPath : '') || '').toLowerCase();
+  const buffer = validateQuestionFileFormat(fileOrPath, ext);
 
   let questions;
   if (ext === '.csv' || ext === '.xlsx' || ext === '.xls') {
-    questions = extractQuestionsFromSpreadsheet(filePath, ext);
+    questions = extractQuestionsFromSpreadsheet(buffer, ext);
   } else {
-    const text = await extractTextFromDocument(filePath, ext);
+    const text = await extractTextFromDocument(buffer, ext);
     questions = parseQuestionPaperText(text);
   }
 
@@ -540,13 +514,13 @@ async function extractQuestionsFromFile(filePath, originalName, options = {}) {
     );
   }
 
-  // Flag duplicates within the file and optionally against a target existing question set
   const targetSetId = Number.parseInt(options.questionSetId, 10);
   const existingKeys = new Set();
   if (Number.isInteger(targetSetId) && targetSetId > 0) {
-    const rows = db
-      .prepare("SELECT question_text FROM questions WHERE question_set_id = ? AND status = 'approved'")
-      .all(targetSetId);
+    const rows = await queryAll(
+      "SELECT question_text FROM questions WHERE question_set_id = $1 AND status = 'approved'",
+      [targetSetId]
+    );
     for (const r of rows) {
       existingKeys.add(normalizeQuestionTextKey(r.question_text));
     }
@@ -597,46 +571,73 @@ async function extractQuestionsFromFile(filePath, originalName, options = {}) {
 }
 
 /**
- * Validates and saves admin-approved questions into the target Question Set.
+ * Validates and saves admin-approved questions into the target Question Set in PostgreSQL.
  */
-function saveApprovedQuestions(questions, options = {}) {
+async function saveApprovedQuestions(questions, options = {}) {
   if (!Array.isArray(questions) || questions.length === 0) {
     throw createImportError('Select at least one valid question to import into the Question Bank.');
   }
 
-  const saveTx = db.transaction(() => {
-    const targetSet = resolveOrCreateTargetSet({
-      question_set_id: options.question_set_id,
-      set_title: options.set_title,
-      set_description: options.set_description,
+  const { targetSet, insertedIds, skippedDuplicateCount, totalBankQuestions } =
+    await withTransaction(async (client) => {
+      const resolvedSet = await resolveOrCreateTargetSet(
+        {
+          question_set_id: options.question_set_id,
+          set_title: options.set_title,
+          set_description: options.set_description,
+        },
+        client
+      );
+
+      const { accepted, skippedDuplicateCount: skipped } =
+        await validateAndDedupeBatchAgainstSet(
+          questions,
+          resolvedSet.id,
+          { skipDuplicates: Boolean(options.skip_duplicates) },
+          client
+        );
+
+      const createdIds = [];
+      for (const item of accepted) {
+        const res = await client.query(
+          `INSERT INTO questions
+             (quiz_id, question_set_id, question_text, option_a, option_b, option_c, option_d, correct_answer, marks, status)
+           VALUES (NULL, $1, $2, $3, $4, $5, $6, $7, $8, 'approved')
+           RETURNING id`,
+          [
+            resolvedSet.id,
+            item.question_text,
+            item.option_a,
+            item.option_b,
+            item.option_c,
+            item.option_d,
+            item.correct_answer,
+            item.marks,
+          ]
+        );
+        createdIds.push(Number(res.rows[0].id));
+      }
+
+      await client.query('UPDATE question_sets SET updated_at = NOW() WHERE id = $1', [
+        resolvedSet.id,
+      ]);
+
+      const countRes = await client.query(
+        `SELECT COUNT(*)::int AS total
+         FROM questions q
+         LEFT JOIN question_sets qs ON qs.id = q.question_set_id
+         WHERE q.status = 'approved'
+           AND (q.question_set_id IS NULL OR qs.is_archived = 0)`
+      );
+
+      return {
+        targetSet: resolvedSet,
+        insertedIds: createdIds,
+        skippedDuplicateCount: skipped,
+        totalBankQuestions: Number(countRes.rows[0].total),
+      };
     });
 
-    const { accepted, skippedDuplicateCount } = validateAndDedupeBatchAgainstSet(
-      questions,
-      targetSet.id,
-      { skipDuplicates: Boolean(options.skip_duplicates) }
-    );
-
-    const insertedIds = [];
-    for (const item of accepted) {
-      const res = insertBankQuestionStmt.run(
-        targetSet.id,
-        item.question_text,
-        item.option_a,
-        item.option_b,
-        item.option_c,
-        item.option_d,
-        item.correct_answer,
-        item.marks
-      );
-      insertedIds.push(Number(res.lastInsertRowid));
-    }
-
-    touchQuestionSetUpdatedStmt.run(targetSet.id);
-    return { targetSet, insertedIds, skippedDuplicateCount };
-  });
-
-  const { targetSet, insertedIds, skippedDuplicateCount } = saveTx();
   return {
     importedCount: insertedIds.length,
     insertedIds,
@@ -646,12 +647,12 @@ function saveApprovedQuestions(questions, options = {}) {
       title: targetSet.title,
       description: targetSet.description,
     },
-    totalBankQuestions: countAllQuestionsStmt.get().total,
+    totalBankQuestions,
   };
 }
 
-function addSingleQuestion(payload) {
-  const result = saveApprovedQuestions([payload], {
+async function addSingleQuestion(payload) {
+  const result = await saveApprovedQuestions([payload], {
     question_set_id: payload.question_set_id,
     set_title: payload.set_title,
     set_description: payload.set_description,
@@ -667,31 +668,36 @@ function escapeLikePattern(term) {
   return term.replace(/[\\%_]/g, '\\$&');
 }
 
-function listQuestionBank({ search = '', page = 1, limit = 20, all = false, questionSetId = null } = {}) {
+async function listQuestionBank({ search = '', page = 1, limit = 20, all = false, questionSetId = null } = {}) {
   const trimmedSearch = typeof search === 'string' ? search.trim() : '';
   const parsedSetId = Number.parseInt(questionSetId, 10);
   const hasSetFilter = Number.isInteger(parsedSetId) && parsedSetId > 0;
 
-  const baseWhere = `
+  const baseParams = [];
+  let baseWhere = `
     q.status = 'approved'
     AND (q.question_set_id IS NULL OR qs.is_archived = 0)
-    ${hasSetFilter ? 'AND q.question_set_id = ?' : ''}
   `;
-  const baseParams = hasSetFilter ? [parsedSetId] : [];
+  if (hasSetFilter) {
+    baseParams.push(parsedSetId);
+    baseWhere += ` AND q.question_set_id = $${baseParams.length}`;
+  }
 
   if (all) {
-    const questions = db
-      .prepare(
-        `SELECT q.id, q.question_set_id, qs.title AS set_title, q.question_text, q.option_a, q.option_b,
-                q.option_c, q.option_d, q.correct_answer, q.marks, q.status, q.created_at
-         FROM questions q
-         LEFT JOIN question_sets qs ON qs.id = q.question_set_id
-         WHERE ${baseWhere}
-         ORDER BY COALESCE(q.question_set_id, 0) ASC, q.id DESC`
-      )
-      .all(...baseParams);
+    const questions = await queryAll(
+      `SELECT q.id, q.question_set_id, qs.title AS set_title, q.question_text, q.option_a, q.option_b,
+              q.option_c, q.option_d, q.correct_answer, q.marks, q.status, q.created_at
+       FROM questions q
+       LEFT JOIN question_sets qs ON qs.id = q.question_set_id
+       WHERE ${baseWhere}
+       ORDER BY COALESCE(q.question_set_id, 0) ASC, q.id DESC`,
+      baseParams
+    );
     return {
-      questions,
+      questions: questions.map((q) => ({
+        ...q,
+        created_at: q.created_at instanceof Date ? q.created_at.toISOString() : q.created_at,
+      })),
       pagination: {
         page: 1,
         limit: questions.length,
@@ -707,41 +713,44 @@ function listQuestionBank({ search = '', page = 1, limit = 20, all = false, ques
 
   if (trimmedSearch) {
     const pattern = `%${escapeLikePattern(trimmedSearch)}%`;
-    const total = db
-      .prepare(
-        `SELECT COUNT(*) AS total
+    const searchParams = [...baseParams, pattern];
+    const patIdx = searchParams.length;
+    const searchCond = `
+      AND (q.question_text ILIKE $${patIdx} ESCAPE '\\'
+        OR q.option_a ILIKE $${patIdx} ESCAPE '\\'
+        OR q.option_b ILIKE $${patIdx} ESCAPE '\\'
+        OR q.option_c ILIKE $${patIdx} ESCAPE '\\'
+        OR q.option_d ILIKE $${patIdx} ESCAPE '\\'
+        OR COALESCE(qs.title, '') ILIKE $${patIdx} ESCAPE '\\')
+    `;
+
+    const limitParams = [...searchParams, safeLimit, offset];
+    const [countRow, questions] = await Promise.all([
+      queryOne(
+        `SELECT COUNT(*)::int AS total
          FROM questions q
          LEFT JOIN question_sets qs ON qs.id = q.question_set_id
-         WHERE ${baseWhere}
-           AND (q.question_text LIKE ? ESCAPE '\\'
-             OR q.option_a LIKE ? ESCAPE '\\'
-             OR q.option_b LIKE ? ESCAPE '\\'
-             OR q.option_c LIKE ? ESCAPE '\\'
-             OR q.option_d LIKE ? ESCAPE '\\'
-             OR COALESCE(qs.title, '') LIKE ? ESCAPE '\\')`
-      )
-      .get(...baseParams, pattern, pattern, pattern, pattern, pattern, pattern).total;
-
-    const questions = db
-      .prepare(
+         WHERE ${baseWhere} ${searchCond}`,
+        searchParams
+      ),
+      queryAll(
         `SELECT q.id, q.question_set_id, qs.title AS set_title, q.question_text, q.option_a, q.option_b,
                 q.option_c, q.option_d, q.correct_answer, q.marks, q.status, q.created_at
          FROM questions q
          LEFT JOIN question_sets qs ON qs.id = q.question_set_id
-         WHERE ${baseWhere}
-           AND (q.question_text LIKE ? ESCAPE '\\'
-             OR q.option_a LIKE ? ESCAPE '\\'
-             OR q.option_b LIKE ? ESCAPE '\\'
-             OR q.option_c LIKE ? ESCAPE '\\'
-             OR q.option_d LIKE ? ESCAPE '\\'
-             OR COALESCE(qs.title, '') LIKE ? ESCAPE '\\')
+         WHERE ${baseWhere} ${searchCond}
          ORDER BY q.id DESC
-         LIMIT ? OFFSET ?`
-      )
-      .all(...baseParams, pattern, pattern, pattern, pattern, pattern, pattern, safeLimit, offset);
+         LIMIT $${searchParams.length + 1} OFFSET $${searchParams.length + 2}`,
+        limitParams
+      ),
+    ]);
 
+    const total = Number(countRow ? countRow.total : 0);
     return {
-      questions,
+      questions: questions.map((q) => ({
+        ...q,
+        created_at: q.created_at instanceof Date ? q.created_at.toISOString() : q.created_at,
+      })),
       pagination: {
         page: safePage,
         limit: safeLimit,
@@ -751,29 +760,33 @@ function listQuestionBank({ search = '', page = 1, limit = 20, all = false, ques
     };
   }
 
-  const total = db
-    .prepare(
-      `SELECT COUNT(*) AS total
+  const limitParams = [...baseParams, safeLimit, offset];
+  const [countRow, questions] = await Promise.all([
+    queryOne(
+      `SELECT COUNT(*)::int AS total
        FROM questions q
        LEFT JOIN question_sets qs ON qs.id = q.question_set_id
-       WHERE ${baseWhere}`
-    )
-    .get(...baseParams).total;
-
-  const questions = db
-    .prepare(
+       WHERE ${baseWhere}`,
+      baseParams
+    ),
+    queryAll(
       `SELECT q.id, q.question_set_id, qs.title AS set_title, q.question_text, q.option_a, q.option_b,
               q.option_c, q.option_d, q.correct_answer, q.marks, q.status, q.created_at
        FROM questions q
        LEFT JOIN question_sets qs ON qs.id = q.question_set_id
        WHERE ${baseWhere}
        ORDER BY q.id DESC
-       LIMIT ? OFFSET ?`
-    )
-    .all(...baseParams, safeLimit, offset);
+       LIMIT $${baseParams.length + 1} OFFSET $${baseParams.length + 2}`,
+      limitParams
+    ),
+  ]);
 
+  const total = Number(countRow ? countRow.total : 0);
   return {
-    questions,
+    questions: questions.map((q) => ({
+      ...q,
+      created_at: q.created_at instanceof Date ? q.created_at.toISOString() : q.created_at,
+    })),
     pagination: {
       page: safePage,
       limit: safeLimit,

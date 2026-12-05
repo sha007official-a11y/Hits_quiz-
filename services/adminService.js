@@ -1,23 +1,13 @@
 const bcrypt = require('bcrypt');
-const { db } = require('../config/database');
+const { queryOne } = require('../config/database');
 
 const BCRYPT_SALT_ROUNDS = 12;
-
-const findAdminByUsernameStmt = db.prepare(
-  'SELECT id, username, password_hash, created_at FROM admins WHERE username = ?'
-);
-const findAdminSafeByIdStmt = db.prepare(
-  'SELECT id, username, created_at FROM admins WHERE id = ?'
-);
-const insertAdminStmt = db.prepare(
-  'INSERT INTO admins (username, password_hash) VALUES (?, ?)'
-);
 
 /**
  * Seeds the initial admin account from environment variables if it does not exist yet.
  * Never overwrites existing accounts and never uses hardcoded fallback credentials.
  */
-function initializeAdminAccount() {
+async function initializeAdminAccount() {
   const rawUsername = process.env.ADMIN_USERNAME;
   const rawPassword = process.env.ADMIN_PASSWORD;
 
@@ -26,24 +16,33 @@ function initializeAdminAccount() {
 
   if (!username || !password) {
     console.warn(
-      'Initial admin account not created: set ADMIN_USERNAME and ADMIN_PASSWORD in .env.'
+      'Initial admin account not created: set ADMIN_USERNAME and ADMIN_PASSWORD environment variables.'
     );
     return { created: false, reason: 'missing_env' };
   }
 
-  const existing = findAdminByUsernameStmt.get(username);
+  const existing = await queryOne(
+    'SELECT id, username, created_at FROM admins WHERE LOWER(username) = LOWER($1)',
+    [username]
+  );
   if (existing) {
     return { created: false, reason: 'already_exists' };
   }
 
-  const passwordHash = bcrypt.hashSync(password, BCRYPT_SALT_ROUNDS);
-  insertAdminStmt.run(username, passwordHash);
+  const passwordHash = await bcrypt.hash(password, BCRYPT_SALT_ROUNDS);
+  await queryOne(
+    `INSERT INTO admins (username, password_hash)
+     VALUES ($1, $2)
+     ON CONFLICT DO NOTHING
+     RETURNING id`,
+    [username, passwordHash]
+  );
   console.log(`Initial admin account ensured for username "${username}".`);
   return { created: true };
 }
 
 /**
- * Verifies admin credentials against SQLite using bcrypt.
+ * Verifies admin credentials against PostgreSQL using bcrypt.
  * Returns safe admin metadata without password_hash, or null on invalid credentials.
  */
 async function authenticateAdmin(username, password) {
@@ -56,7 +55,10 @@ async function authenticateAdmin(username, password) {
     return null;
   }
 
-  const admin = findAdminByUsernameStmt.get(trimmedUsername);
+  const admin = await queryOne(
+    'SELECT id, username, password_hash, created_at FROM admins WHERE LOWER(username) = LOWER($1)',
+    [trimmedUsername]
+  );
   if (!admin) {
     return null;
   }
@@ -76,8 +78,8 @@ async function authenticateAdmin(username, password) {
 /**
  * Returns non-sensitive admin details by ID.
  */
-function getAdminById(id) {
-  return findAdminSafeByIdStmt.get(id) || null;
+async function getAdminById(id) {
+  return queryOne('SELECT id, username, created_at FROM admins WHERE id = $1', [id]);
 }
 
 module.exports = {

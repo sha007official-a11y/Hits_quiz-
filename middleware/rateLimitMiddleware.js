@@ -1,54 +1,77 @@
+const { withTransaction } = require('../config/database');
+
 /**
- * Lightweight sliding-window login rate limiter.
- * Limits repeated login attempts per IP+identifier without requiring external stores.
+ * Serverless-safe sliding-window login rate limiter stored in PostgreSQL
+ * (`login_rate_limits`) so limits share state across concurrent Vercel instances.
  */
 function createLoginRateLimiter({
   windowMs = 15 * 60 * 1000,
   maxAttempts = 15,
   keySelector = null,
 } = {}) {
-  const attemptsByKey = new Map();
+  return async function loginRateLimiter(req, res, next) {
+    try {
+      const now = Date.now();
+      const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+      const extraKey = typeof keySelector === 'function' ? keySelector(req) : '';
+      const compositeKey = extraKey ? `${ip}:${extraKey}` : ip;
 
-  function pruneStale(now) {
-    if (attemptsByKey.size < 1000) return;
-    for (const [key, timestamps] of attemptsByKey.entries()) {
-      const fresh = timestamps.filter((ts) => now - ts < windowMs);
-      if (fresh.length === 0) {
-        attemptsByKey.delete(key);
-      } else {
-        attemptsByKey.set(key, fresh);
-      }
-    }
-  }
+      const check = await withTransaction(async (client) => {
+        // Opportunistic cleanup of stale records (>24h)
+        await client.query(
+          "DELETE FROM login_rate_limits WHERE updated_at < NOW() - INTERVAL '24 hours'"
+        );
 
-  return function loginRateLimiter(req, res, next) {
-    const now = Date.now();
-    pruneStale(now);
+        await client.query(
+          `INSERT INTO login_rate_limits (composite_key, attempts_json, updated_at)
+           VALUES ($1, '[]'::jsonb, NOW())
+           ON CONFLICT (composite_key) DO NOTHING`,
+          [compositeKey]
+        );
 
-    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
-    const extraKey = typeof keySelector === 'function' ? keySelector(req) : '';
-    const compositeKey = extraKey ? `${ip}:${extraKey}` : ip;
+        const rowRes = await client.query(
+          'SELECT attempts_json FROM login_rate_limits WHERE composite_key = $1 FOR UPDATE',
+          [compositeKey]
+        );
 
-    const existing = (attemptsByKey.get(compositeKey) || []).filter(
-      (ts) => now - ts < windowMs
-    );
+        const rawList = rowRes.rows[0] ? rowRes.rows[0].attempts_json : [];
+        const existing = (Array.isArray(rawList) ? rawList : []).filter(
+          (ts) => typeof ts === 'number' && now - ts < windowMs
+        );
 
-    if (existing.length >= maxAttempts) {
-      const oldest = existing[0];
-      const retryAfterSeconds = Math.max(
-        1,
-        Math.ceil((windowMs - (now - oldest)) / 1000)
-      );
-      res.set('Retry-After', String(retryAfterSeconds));
-      return res.status(429).json({
-        status: 'error',
-        message: 'Too many login attempts. Please wait a few minutes and try again.',
+        if (existing.length >= maxAttempts) {
+          const oldest = existing[0];
+          const retryAfterSeconds = Math.max(
+            1,
+            Math.ceil((windowMs - (now - oldest)) / 1000)
+          );
+          await client.query(
+            'UPDATE login_rate_limits SET attempts_json = $1::jsonb, updated_at = NOW() WHERE composite_key = $2',
+            [JSON.stringify(existing), compositeKey]
+          );
+          return { blocked: true, retryAfterSeconds };
+        }
+
+        existing.push(now);
+        await client.query(
+          'UPDATE login_rate_limits SET attempts_json = $1::jsonb, updated_at = NOW() WHERE composite_key = $2',
+          [JSON.stringify(existing), compositeKey]
+        );
+        return { blocked: false };
       });
-    }
 
-    existing.push(now);
-    attemptsByKey.set(compositeKey, existing);
-    return next();
+      if (check.blocked) {
+        res.set('Retry-After', String(check.retryAfterSeconds));
+        return res.status(429).json({
+          status: 'error',
+          message: 'Too many login attempts. Please wait a few minutes and try again.',
+        });
+      }
+
+      return next();
+    } catch (err) {
+      return next(err);
+    }
   };
 }
 

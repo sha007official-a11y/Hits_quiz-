@@ -1,4 +1,4 @@
-const { db } = require('../config/database');
+const { queryAll, queryOne, withTransaction } = require('../config/database');
 
 function createResultError(message, status = 400, code = undefined) {
   const err = new Error(message);
@@ -7,173 +7,81 @@ function createResultError(message, status = 400, code = undefined) {
   return err;
 }
 
-const getAttemptForEvalStmt = db.prepare(
-  `SELECT id, student_id, quiz_id, started_at, expires_at, submitted_at, score, status
-   FROM exam_attempts
-   WHERE id = ?`
-);
+function toIso(val) {
+  return val instanceof Date ? val.toISOString() : val || null;
+}
 
-const getQuizForEvalStmt = db.prepare(
-  `SELECT id, title, total_questions, marks_per_question, total_marks, results_released
-   FROM quizzes
-   WHERE id = ?`
-);
+const VALID_ADMIN_RESULT_STATUSES = new Set([
+  'submitted',
+  'auto_submitted',
+  'cancelled',
+  'in_progress',
+]);
 
-const getResultByAttemptIdStmt = db.prepare(
-  `SELECT er.*,
-          ea.violation_count AS violation_count,
-          q.title AS quiz_title,
-          q.results_released AS quiz_results_released,
-          s.name AS student_name,
-          s.roll_number AS student_roll_number,
-          s.email AS student_email
-   FROM exam_results er
-   INNER JOIN exam_attempts ea ON ea.id = er.attempt_id
-   INNER JOIN quizzes q ON q.id = er.quiz_id
-   INNER JOIN students s ON s.id = er.student_id
-   WHERE er.attempt_id = ?`
-);
+async function getResultSummaryRow(attemptId, client = null) {
+  return queryOne(
+    `SELECT er.*,
+            ea.violation_count AS violation_count,
+            q.title AS quiz_title,
+            q.results_released AS quiz_results_released,
+            s.name AS student_name,
+            s.roll_number AS student_roll_number,
+            s.email AS student_email
+     FROM exam_results er
+     INNER JOIN exam_attempts ea ON ea.id = er.attempt_id
+     INNER JOIN quizzes q ON q.id = er.quiz_id
+     INNER JOIN students s ON s.id = er.student_id
+     WHERE er.attempt_id = $1`,
+    [attemptId],
+    client
+  );
+}
 
-const getAssignedQuestionsForEvaluationStmt = db.prepare(
-  `SELECT
-     eaq.question_id,
-     eaq.question_order,
-     eaq.option_order,
-     q.correct_answer,
-     COALESCE(qz.marks_per_question, q.marks) AS max_marks,
-     sa.selected_answer
-   FROM exam_attempt_questions eaq
-   INNER JOIN exam_attempts ea ON ea.id = eaq.attempt_id
-   INNER JOIN quizzes qz ON qz.id = ea.quiz_id
-   INNER JOIN questions q ON q.id = eaq.question_id
-   LEFT JOIN student_answers sa
-     ON sa.attempt_id = eaq.attempt_id AND sa.question_id = eaq.question_id
-   WHERE eaq.attempt_id = ?
-   ORDER BY eaq.question_order ASC`
-);
-
-const finalizeAttemptRowStmt = db.prepare(
-  `UPDATE exam_attempts
-   SET status = ?, submitted_at = ?, score = ?
-   WHERE id = ? AND status = 'in_progress'`
-);
-
-const insertExamResultStmt = db.prepare(
-  `INSERT INTO exam_results (
-     attempt_id, student_id, quiz_id,
-     total_questions, correct_count, wrong_count, unanswered_count,
-     total_marks, marks_obtained, percentage,
-     attempt_status, submitted_at, evaluated_at, results_released
-   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-);
-
-const insertQuestionEvaluationStmt = db.prepare(
-  `INSERT INTO question_evaluations (
-     result_id, student_id, quiz_id, attempt_id, question_id, question_order,
-     selected_option_id, correct_option_id, answer_status,
-     marks_awarded, max_marks, evaluated_at
-   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-);
-
-const getQuestionEvaluationsByAttemptStmt = db.prepare(
-  `SELECT
-     qe.id,
-     qe.result_id,
-     qe.student_id,
-     qe.quiz_id,
-     qe.attempt_id,
-     qe.question_id,
-     qe.question_order,
-     qe.selected_option_id,
-     qe.correct_option_id,
-     qe.answer_status,
-     qe.marks_awarded,
-     qe.max_marks,
-     qe.evaluated_at,
-     q.question_text,
-     q.option_a,
-     q.option_b,
-     q.option_c,
-     q.option_d,
-     eaq.option_order
-   FROM question_evaluations qe
-   INNER JOIN questions q ON q.id = qe.question_id
-   LEFT JOIN exam_attempt_questions eaq
-     ON eaq.attempt_id = qe.attempt_id AND eaq.question_id = qe.question_id
-   WHERE qe.attempt_id = ?
-   ORDER BY qe.question_order ASC`
-);
-
-const listStudentResultsStmt = db.prepare(
-  `SELECT
-     er.*,
-     q.title AS quiz_title,
-     q.results_released AS quiz_results_released,
-     s.name AS student_name,
-     s.roll_number AS student_roll_number
-   FROM exam_results er
-   INNER JOIN quizzes q ON q.id = er.quiz_id
-   INNER JOIN students s ON s.id = er.student_id
-   WHERE er.student_id = ?
-   ORDER BY er.submitted_at DESC, er.id DESC`
-);
-
-const getOverviewStatsStmt = db.prepare(
-  `SELECT
-     (SELECT COUNT(DISTINCT student_id) FROM exam_attempts) AS total_students_attempted,
-     (SELECT COUNT(*) FROM exam_attempts WHERE status IN ('submitted', 'auto_submitted')) AS total_submitted_attempts,
-     (SELECT COUNT(*) FROM exam_attempts WHERE status = 'cancelled') AS total_cancelled_attempts,
-     (SELECT COUNT(*) FROM exam_attempts WHERE status = 'in_progress') AS total_in_progress_attempts,
-     (SELECT COUNT(DISTINCT quiz_id) FROM exam_results) AS quizzes_with_results,
-     (SELECT COUNT(*) FROM students) AS total_registered_students,
-     (SELECT ROUND(COALESCE(AVG(marks_obtained), 0), 2) FROM exam_results) AS average_marks,
-     (SELECT ROUND(COALESCE(AVG(percentage), 0), 2) FROM exam_results) AS average_percentage`
-);
-
-const getViolationsForAdminAuditStmt = db.prepare(
-  `SELECT id, violation_type, violation_count, severity, details, occurred_at
-   FROM exam_violations
-   WHERE attempt_id = ?
-   ORDER BY id ASC`
-);
-
-const updateQuizReleaseFlagStmt = db.prepare(
-  'UPDATE quizzes SET results_released = ? WHERE id = ?'
-);
-const updateExamResultsReleaseFlagStmt = db.prepare(
-  'UPDATE exam_results SET results_released = ? WHERE quiz_id = ?'
-);
-const countEvaluatedResultsForQuizStmt = db.prepare(
-  'SELECT COUNT(*) AS count FROM exam_results WHERE quiz_id = ?'
-);
-const listExpiredActiveAttemptsForQuizStmt = db.prepare(
-  `SELECT id, expires_at
-   FROM exam_attempts
-   WHERE quiz_id = ? AND status = 'in_progress'`
-);
-
-const listUnevaluatedCompletedAttemptsStmt = db.prepare(
-  `SELECT ea.id, ea.status, ea.submitted_at
-   FROM exam_attempts ea
-   WHERE ea.status IN ('submitted', 'auto_submitted', 'cancelled')
-     AND NOT EXISTS (
-       SELECT 1 FROM exam_results er WHERE er.attempt_id = ea.id
-     )`
-);
-
-function buildEvaluatedSummary(attemptId, targetStatus, submittedAtIso) {
-  const attempt = getAttemptForEvalStmt.get(attemptId);
+async function buildEvaluatedSummary(attemptId, targetStatus, submittedAtIso, client) {
+  const attempt = await queryOne(
+    `SELECT id, student_id, quiz_id, started_at, expires_at, submitted_at, score, status, violation_count
+     FROM exam_attempts
+     WHERE id = $1
+     FOR UPDATE`,
+    [attemptId],
+    client
+  );
   if (!attempt) {
     throw createResultError('Exam attempt not found.', 404);
   }
 
-  const existingResult = getResultByAttemptIdStmt.get(attemptId);
+  const existingResult = await getResultSummaryRow(attemptId, client);
   if (existingResult) {
     return { attempt, result: existingResult, alreadyEvaluated: true };
   }
 
-  const quiz = getQuizForEvalStmt.get(attempt.quiz_id);
-  const rows = getAssignedQuestionsForEvaluationStmt.all(attemptId);
+  const quiz = await queryOne(
+    `SELECT id, title, total_questions, marks_per_question, total_marks, results_released
+     FROM quizzes
+     WHERE id = $1`,
+    [attempt.quiz_id],
+    client
+  );
+
+  const rows = await queryAll(
+    `SELECT
+       eaq.question_id,
+       eaq.question_order,
+       eaq.option_order,
+       q.correct_answer,
+       COALESCE(qz.marks_per_question, q.marks) AS max_marks,
+       sa.selected_answer
+     FROM exam_attempt_questions eaq
+     INNER JOIN exam_attempts ea ON ea.id = eaq.attempt_id
+     INNER JOIN quizzes qz ON qz.id = ea.quiz_id
+     INNER JOIN questions q ON q.id = eaq.question_id
+     LEFT JOIN student_answers sa
+       ON sa.attempt_id = eaq.attempt_id AND sa.question_id = eaq.question_id
+     WHERE eaq.attempt_id = $1
+     ORDER BY eaq.question_order ASC`,
+    [attemptId],
+    client
+  );
 
   const finalStatus =
     attempt.status === 'in_progress'
@@ -235,19 +143,23 @@ function buildEvaluatedSummary(attemptId, targetStatus, submittedAtIso) {
       ? Number(((marksObtained / totalMarks) * 100).toFixed(2))
       : 0;
   const finalSubmittedAt =
-    attempt.submitted_at || submittedAtIso || evaluatedAtIso;
+    toIso(attempt.submitted_at) || submittedAtIso || evaluatedAtIso;
   const initialReleased = quiz && quiz.results_released ? 1 : 0;
 
   if (attempt.status === 'in_progress') {
-    const updateInfo = finalizeAttemptRowStmt.run(
-      finalStatus,
-      finalSubmittedAt,
-      marksObtained,
-      attemptId
+    const updateRes = await client.query(
+      `UPDATE exam_attempts
+       SET status = $1, submitted_at = $2, score = $3
+       WHERE id = $4 AND status = 'in_progress'`,
+      [finalStatus, finalSubmittedAt, marksObtained, attemptId]
     );
-    if (updateInfo.changes === 0) {
-      const concurrentAttempt = getAttemptForEvalStmt.get(attemptId);
-      const concurrentResult = getResultByAttemptIdStmt.get(attemptId);
+    if (updateRes.rowCount === 0) {
+      const concurrentAttempt = await queryOne(
+        'SELECT id, student_id, quiz_id, started_at, expires_at, submitted_at, score, status, violation_count FROM exam_attempts WHERE id = $1',
+        [attemptId],
+        client
+      );
+      const concurrentResult = await getResultSummaryRow(attemptId, client);
       if (concurrentResult) {
         return {
           attempt: concurrentAttempt,
@@ -258,43 +170,80 @@ function buildEvaluatedSummary(attemptId, targetStatus, submittedAtIso) {
     }
   }
 
-  const insertRes = insertExamResultStmt.run(
-    attempt.id,
-    attempt.student_id,
-    attempt.quiz_id,
-    rows.length,
-    correctCount,
-    wrongCount,
-    unansweredCount,
-    totalMarks,
-    marksObtained,
-    percentage,
-    finalStatus,
-    finalSubmittedAt,
-    evaluatedAtIso,
-    initialReleased
-  );
-  const resultId = Number(insertRes.lastInsertRowid);
-
-  for (const item of evaluatedItems) {
-    insertQuestionEvaluationStmt.run(
-      resultId,
+  const insertRes = await client.query(
+    `INSERT INTO exam_results (
+       attempt_id, student_id, quiz_id,
+       total_questions, correct_count, wrong_count, unanswered_count,
+       total_marks, marks_obtained, percentage,
+       attempt_status, submitted_at, evaluated_at, results_released
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+     ON CONFLICT (attempt_id) DO NOTHING
+     RETURNING id`,
+    [
+      attempt.id,
       attempt.student_id,
       attempt.quiz_id,
-      attempt.id,
-      item.question_id,
-      item.question_order,
-      item.selected_option_id,
-      item.correct_option_id,
-      item.answer_status,
-      item.marks_awarded,
-      item.max_marks,
-      evaluatedAtIso
+      rows.length,
+      correctCount,
+      wrongCount,
+      unansweredCount,
+      totalMarks,
+      marksObtained,
+      percentage,
+      finalStatus,
+      finalSubmittedAt,
+      evaluatedAtIso,
+      initialReleased,
+    ]
+  );
+
+  if (insertRes.rows.length === 0) {
+    const existing = await getResultSummaryRow(attemptId, client);
+    const updatedAttempt = await queryOne(
+      'SELECT id, student_id, quiz_id, started_at, expires_at, submitted_at, score, status, violation_count FROM exam_attempts WHERE id = $1',
+      [attemptId],
+      client
+    );
+    return {
+      attempt: updatedAttempt,
+      result: existing,
+      alreadyEvaluated: true,
+    };
+  }
+
+  const resultId = Number(insertRes.rows[0].id);
+
+  for (const item of evaluatedItems) {
+    await client.query(
+      `INSERT INTO question_evaluations (
+         result_id, student_id, quiz_id, attempt_id, question_id, question_order,
+         selected_option_id, correct_option_id, answer_status,
+         marks_awarded, max_marks, evaluated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+       ON CONFLICT (attempt_id, question_id) DO NOTHING`,
+      [
+        resultId,
+        attempt.student_id,
+        attempt.quiz_id,
+        attempt.id,
+        item.question_id,
+        item.question_order,
+        item.selected_option_id,
+        item.correct_option_id,
+        item.answer_status,
+        item.marks_awarded,
+        item.max_marks,
+        evaluatedAtIso,
+      ]
     );
   }
 
-  const updatedAttempt = getAttemptForEvalStmt.get(attemptId);
-  const storedResult = getResultByAttemptIdStmt.get(attemptId);
+  const updatedAttempt = await queryOne(
+    'SELECT id, student_id, quiz_id, started_at, expires_at, submitted_at, score, status, violation_count FROM exam_attempts WHERE id = $1',
+    [attemptId],
+    client
+  );
+  const storedResult = await getResultSummaryRow(attemptId, client);
 
   return {
     attempt: updatedAttempt,
@@ -304,17 +253,25 @@ function buildEvaluatedSummary(attemptId, targetStatus, submittedAtIso) {
 }
 
 /**
- * Evaluates an attempt atomically inside a transaction and permanently stores
- * exam_results + question_evaluations. Guarantees each attempt is evaluated once.
+ * Evaluates an attempt atomically inside a PostgreSQL transaction with FOR UPDATE row lock.
  */
-const evaluateAndFinalizeAttemptTx = db.transaction(
-  (attemptId, targetStatus = 'submitted', submittedAtIso = new Date().toISOString()) => {
-    const attempt = getAttemptForEvalStmt.get(attemptId);
+async function evaluateAndFinalizeAttemptTx(
+  attemptId,
+  targetStatus = 'submitted',
+  submittedAtIso = new Date().toISOString(),
+  existingClient = null
+) {
+  return withTransaction(async (client) => {
+    const attempt = await queryOne(
+      'SELECT id, student_id, quiz_id, started_at, expires_at, submitted_at, score, status, violation_count FROM exam_attempts WHERE id = $1 FOR UPDATE',
+      [attemptId],
+      client
+    );
     if (!attempt) {
       throw createResultError('Exam attempt not found.', 404);
     }
 
-    const existingResult = getResultByAttemptIdStmt.get(attemptId);
+    const existingResult = await getResultSummaryRow(attemptId, client);
     if (existingResult) {
       return {
         attempt,
@@ -324,25 +281,36 @@ const evaluateAndFinalizeAttemptTx = db.transaction(
     }
 
     if (attempt.status !== 'in_progress') {
-      // Backfill missing evaluation for pre-Phase 3.5 finalized attempts safely once
       return buildEvaluatedSummary(
         attemptId,
         attempt.status,
-        attempt.submitted_at || submittedAtIso
+        toIso(attempt.submitted_at) || submittedAtIso,
+        client
       );
     }
 
-    return buildEvaluatedSummary(attemptId, targetStatus, submittedAtIso);
-  }
-);
+    return buildEvaluatedSummary(attemptId, targetStatus, submittedAtIso, client);
+  }, existingClient);
+}
 
-const backfillMissingResultsTx = db.transaction(() => {
-  const missingRows = listUnevaluatedCompletedAttemptsStmt.all();
-  for (const row of missingRows) {
-    buildEvaluatedSummary(row.id, row.status, row.submitted_at);
-  }
-  return missingRows.length;
-});
+async function backfillMissingResultsTx(existingClient = null) {
+  return withTransaction(async (client) => {
+    const missingRows = await queryAll(
+      `SELECT ea.id, ea.status, ea.submitted_at
+       FROM exam_attempts ea
+       WHERE ea.status IN ('submitted', 'auto_submitted', 'cancelled')
+         AND NOT EXISTS (
+           SELECT 1 FROM exam_results er WHERE er.attempt_id = ea.id
+         )`,
+      [],
+      client
+    );
+    for (const row of missingRows) {
+      await buildEvaluatedSummary(row.id, row.status, toIso(row.submitted_at), client);
+    }
+    return missingRows.length;
+  }, existingClient);
+}
 
 function formatQuestionEvaluationRow(row) {
   const optionMap = {
@@ -374,9 +342,9 @@ function formatQuestionEvaluationRow(row) {
     correct_answer: row.correct_option_id,
     correct_option_text: optionMap[row.correct_option_id] || null,
     answer_status: row.answer_status,
-    marks_awarded: row.marks_awarded,
-    max_marks: row.max_marks,
-    evaluated_at: row.evaluated_at,
+    marks_awarded: Number(row.marks_awarded || 0),
+    max_marks: Number(row.max_marks || 0),
+    evaluated_at: toIso(row.evaluated_at),
     options: order.map((key, idx) => ({
       option_id: key,
       display_label: ['A', 'B', 'C', 'D'][idx] || key,
@@ -394,33 +362,81 @@ function formatSummaryForStudent(row) {
     quiz_title: row.quiz_title,
     student_name: row.student_name,
     student_roll_number: row.student_roll_number,
-    total_questions: row.total_questions,
-    correct_count: released ? row.correct_count : null,
-    wrong_count: released ? row.wrong_count : null,
-    unanswered_count: released ? row.unanswered_count : null,
-    total_marks: row.total_marks,
-    marks_obtained: released ? row.marks_obtained : null,
-    percentage: released ? row.percentage : null,
+    total_questions: Number(row.total_questions || 0),
+    correct_count: released ? Number(row.correct_count || 0) : null,
+    wrong_count: released ? Number(row.wrong_count || 0) : null,
+    unanswered_count: released ? Number(row.unanswered_count || 0) : null,
+    total_marks: Number(row.total_marks || 0),
+    marks_obtained: released ? Number(row.marks_obtained || 0) : null,
+    percentage: released ? Number(row.percentage || 0) : null,
     attempt_status: row.attempt_status,
-    submitted_at: row.submitted_at,
-    evaluated_at: row.evaluated_at,
+    submitted_at: toIso(row.submitted_at),
+    evaluated_at: toIso(row.evaluated_at),
     results_released: released,
   };
 }
 
-function listResultsForStudent(studentId) {
-  backfillMissingResultsTx();
-  const rows = listStudentResultsStmt.all(studentId);
+async function listResultsForStudent(studentId) {
+  await backfillMissingResultsTx();
+  const rows = await queryAll(
+    `SELECT
+       er.*,
+       q.title AS quiz_title,
+       q.results_released AS quiz_results_released,
+       s.name AS student_name,
+       s.roll_number AS student_roll_number
+     FROM exam_results er
+     INNER JOIN quizzes q ON q.id = er.quiz_id
+     INNER JOIN students s ON s.id = er.student_id
+     WHERE er.student_id = $1
+     ORDER BY er.submitted_at DESC, er.id DESC`,
+    [studentId]
+  );
   return rows.map(formatSummaryForStudent);
 }
 
-function getStudentResultDetails(studentId, attemptId) {
+async function getQuestionEvaluationsByAttempt(attemptId) {
+  return queryAll(
+    `SELECT
+       qe.id,
+       qe.result_id,
+       qe.student_id,
+       qe.quiz_id,
+       qe.attempt_id,
+       qe.question_id,
+       qe.question_order,
+       qe.selected_option_id,
+       qe.correct_option_id,
+       qe.answer_status,
+       qe.marks_awarded,
+       qe.max_marks,
+       qe.evaluated_at,
+       q.question_text,
+       q.option_a,
+       q.option_b,
+       q.option_c,
+       q.option_d,
+       eaq.option_order
+     FROM question_evaluations qe
+     INNER JOIN questions q ON q.id = qe.question_id
+     LEFT JOIN exam_attempt_questions eaq
+       ON eaq.attempt_id = qe.attempt_id AND eaq.question_id = qe.question_id
+     WHERE qe.attempt_id = $1
+     ORDER BY qe.question_order ASC`,
+    [attemptId]
+  );
+}
+
+async function getStudentResultDetails(studentId, attemptId) {
   const id = Number.parseInt(attemptId, 10);
   if (!Number.isInteger(id) || id < 1) {
     throw createResultError('Invalid attempt ID.', 400);
   }
 
-  const attempt = getAttemptForEvalStmt.get(id);
+  const attempt = await queryOne(
+    'SELECT id, student_id, quiz_id, started_at, expires_at, submitted_at, score, status FROM exam_attempts WHERE id = $1',
+    [id]
+  );
   if (!attempt) {
     throw createResultError('Exam attempt not found.', 404);
   }
@@ -435,9 +451,11 @@ function getStudentResultDetails(studentId, attemptId) {
     );
   }
 
-  let stored = getResultByAttemptIdStmt.get(id);
+  let stored = await getResultSummaryRow(id);
   if (!stored) {
-    stored = evaluateAndFinalizeAttemptTx(id, attempt.status, attempt.submitted_at).result;
+    stored = (
+      await evaluateAndFinalizeAttemptTx(id, attempt.status, toIso(attempt.submitted_at))
+    ).result;
   }
 
   const released = Boolean(stored.quiz_results_released || stored.results_released);
@@ -449,7 +467,7 @@ function getStudentResultDetails(studentId, attemptId) {
     );
   }
 
-  const evalRows = getQuestionEvaluationsByAttemptStmt.all(id);
+  const evalRows = await getQuestionEvaluationsByAttempt(id);
   return {
     result: {
       result_id: stored.id,
@@ -458,16 +476,16 @@ function getStudentResultDetails(studentId, attemptId) {
       quiz_title: stored.quiz_title,
       student_name: stored.student_name,
       student_roll_number: stored.student_roll_number,
-      total_questions: stored.total_questions,
-      correct_count: stored.correct_count,
-      wrong_count: stored.wrong_count,
-      unanswered_count: stored.unanswered_count,
-      total_marks: stored.total_marks,
-      marks_obtained: stored.marks_obtained,
-      percentage: stored.percentage,
+      total_questions: Number(stored.total_questions || 0),
+      correct_count: Number(stored.correct_count || 0),
+      wrong_count: Number(stored.wrong_count || 0),
+      unanswered_count: Number(stored.unanswered_count || 0),
+      total_marks: Number(stored.total_marks || 0),
+      marks_obtained: Number(stored.marks_obtained || 0),
+      percentage: Number(stored.percentage || 0),
       attempt_status: stored.attempt_status,
-      submitted_at: stored.submitted_at,
-      evaluated_at: stored.evaluated_at,
+      submitted_at: toIso(stored.submitted_at),
+      evaluated_at: toIso(stored.evaluated_at),
       results_released: true,
     },
     questions: evalRows.map(formatQuestionEvaluationRow),
@@ -486,29 +504,39 @@ function formatSummaryForAdmin(row) {
     student_name: row.student_name,
     student_roll_number: row.student_roll_number,
     student_email: row.student_email,
-    total_questions: isEvaluated ? row.total_questions : row.quiz_total_questions,
-    correct_count: isEvaluated ? row.correct_count : null,
-    wrong_count: isEvaluated ? row.wrong_count : null,
-    unanswered_count: isEvaluated ? row.unanswered_count : null,
-    total_marks: isEvaluated ? row.total_marks : row.quiz_total_marks,
-    marks_obtained: isEvaluated ? row.marks_obtained : null,
-    score: isEvaluated ? row.marks_obtained : null,
-    percentage: isEvaluated ? row.percentage : null,
+    total_questions: Number(isEvaluated ? row.total_questions : row.quiz_total_questions),
+    correct_count: isEvaluated ? Number(row.correct_count || 0) : null,
+    wrong_count: isEvaluated ? Number(row.wrong_count || 0) : null,
+    unanswered_count: isEvaluated ? Number(row.unanswered_count || 0) : null,
+    total_marks: Number(isEvaluated ? row.total_marks : row.quiz_total_marks),
+    marks_obtained: isEvaluated ? Number(row.marks_obtained || 0) : null,
+    score: isEvaluated ? Number(row.marks_obtained || 0) : null,
+    percentage: isEvaluated ? Number(row.percentage || 0) : null,
     attempt_status: statusVal,
     cancelled: statusVal === 'cancelled',
     is_evaluated: isEvaluated,
     violation_count: Number(row.violation_count || 0),
     violation_types: row.violation_types || '',
-    started_at: row.started_at || null,
-    submitted_at: row.submitted_at || null,
-    evaluated_at: row.evaluated_at || null,
+    started_at: toIso(row.started_at),
+    submitted_at: toIso(row.submitted_at),
+    evaluated_at: toIso(row.evaluated_at),
     results_released: Boolean(row.quiz_results_released || row.er_results_released),
   };
 }
 
-function getAdminResultsOverview() {
-  backfillMissingResultsTx();
-  const row = getOverviewStatsStmt.get();
+async function getAdminResultsOverview() {
+  await backfillMissingResultsTx();
+  const row = await queryOne(
+    `SELECT
+       (SELECT COUNT(DISTINCT student_id)::int FROM exam_attempts) AS total_students_attempted,
+       (SELECT COUNT(*)::int FROM exam_attempts WHERE status IN ('submitted', 'auto_submitted')) AS total_submitted_attempts,
+       (SELECT COUNT(*)::int FROM exam_attempts WHERE status = 'cancelled') AS total_cancelled_attempts,
+       (SELECT COUNT(*)::int FROM exam_attempts WHERE status = 'in_progress') AS total_in_progress_attempts,
+       (SELECT COUNT(DISTINCT quiz_id)::int FROM exam_results) AS quizzes_with_results,
+       (SELECT COUNT(*)::int FROM students WHERE is_active = 1) AS total_registered_students,
+       (SELECT ROUND(COALESCE(AVG(marks_obtained), 0)::numeric, 2)::double precision FROM exam_results) AS average_marks,
+       (SELECT ROUND(COALESCE(AVG(percentage), 0)::numeric, 2)::double precision FROM exam_results) AS average_percentage`
+  );
   return {
     totalStudentsAttempted: Number(row.total_students_attempted || 0),
     totalSubmittedAttempts: Number(row.total_submitted_attempts || 0),
@@ -521,15 +549,8 @@ function getAdminResultsOverview() {
   };
 }
 
-const VALID_ADMIN_RESULT_STATUSES = new Set([
-  'submitted',
-  'auto_submitted',
-  'cancelled',
-  'in_progress',
-]);
-
-function listAdminResults(filterOrQuizId = null) {
-  backfillMissingResultsTx();
+async function listAdminResults(filterOrQuizId = null) {
+  await backfillMissingResultsTx();
 
   const opts =
     filterOrQuizId && typeof filterOrQuizId === 'object'
@@ -544,12 +565,12 @@ function listAdminResults(filterOrQuizId = null) {
     if (!Number.isInteger(qId) || qId < 1) {
       throw createResultError('Invalid quiz ID filter.', 400);
     }
-    const quiz = getQuizForEvalStmt.get(qId);
+    const quiz = await queryOne('SELECT id FROM quizzes WHERE id = $1', [qId]);
     if (!quiz) {
       throw createResultError('Quiz not found.', 404);
     }
-    conditions.push('ea.quiz_id = ?');
     params.push(qId);
+    conditions.push(`ea.quiz_id = $${params.length}`);
   }
 
   if (opts.status && String(opts.status).trim() !== '' && String(opts.status).trim() !== 'all') {
@@ -557,18 +578,21 @@ function listAdminResults(filterOrQuizId = null) {
     if (!VALID_ADMIN_RESULT_STATUSES.has(normalizedStatus)) {
       throw createResultError('Invalid attempt status filter.', 400);
     }
-    conditions.push('ea.status = ?');
     params.push(normalizedStatus);
+    conditions.push(`ea.status = $${params.length}`);
   }
 
   if (opts.search && String(opts.search).trim() !== '') {
-    const term = `%${String(opts.search).trim().toLowerCase()}%`;
-    conditions.push('(LOWER(s.name) LIKE ? OR LOWER(s.roll_number) LIKE ? OR LOWER(s.email) LIKE ?)');
-    params.push(term, term, term);
+    const term = `%${String(opts.search).trim()}%`;
+    params.push(term);
+    const idx = params.length;
+    conditions.push(
+      `(s.name ILIKE $${idx} OR s.roll_number ILIKE $${idx} OR s.email ILIKE $${idx})`
+    );
   }
 
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-  const stmt = db.prepare(
+  const rows = await queryAll(
     `SELECT
        ea.id AS attempt_id,
        ea.student_id,
@@ -589,7 +613,7 @@ function listAdminResults(filterOrQuizId = null) {
        er.evaluated_at,
        er.results_released AS er_results_released,
        (
-         SELECT GROUP_CONCAT(ev.violation_type, ', ')
+         SELECT STRING_AGG(ev.violation_type, ', ' ORDER BY ev.id ASC)
          FROM exam_violations ev
          WHERE ev.attempt_id = ea.id AND ev.severity = 'confirmed'
        ) AS violation_types,
@@ -605,20 +629,24 @@ function listAdminResults(filterOrQuizId = null) {
      INNER JOIN students s ON s.id = ea.student_id
      LEFT JOIN exam_results er ON er.attempt_id = ea.id
      ${whereClause}
-     ORDER BY COALESCE(ea.submitted_at, ea.started_at) DESC, ea.id DESC`
+     ORDER BY COALESCE(ea.submitted_at, ea.started_at) DESC, ea.id DESC`,
+    params
   );
 
-  return stmt.all(...params).map(formatSummaryForAdmin);
+  return rows.map(formatSummaryForAdmin);
 }
 
-function getAdminResultDetails(attemptId) {
-  backfillMissingResultsTx();
+async function getAdminResultDetails(attemptId) {
+  await backfillMissingResultsTx();
   const id = Number.parseInt(attemptId, 10);
   if (!Number.isInteger(id) || id < 1) {
     throw createResultError('Invalid attempt ID.', 400);
   }
 
-  const attempt = getAttemptForEvalStmt.get(id);
+  const attempt = await queryOne(
+    'SELECT id, status FROM exam_attempts WHERE id = $1',
+    [id]
+  );
   if (!attempt) {
     throw createResultError('Exam attempt not found.', 404);
   }
@@ -630,13 +658,22 @@ function getAdminResultDetails(attemptId) {
     );
   }
 
-  const stored = getResultByAttemptIdStmt.get(id);
+  const stored = await getResultSummaryRow(id);
   if (!stored) {
     throw createResultError('Evaluation record not found.', 404);
   }
 
-  const evalRows = getQuestionEvaluationsByAttemptStmt.all(id);
-  const violations = getViolationsForAdminAuditStmt.all(id);
+  const [evalRows, violations] = await Promise.all([
+    getQuestionEvaluationsByAttempt(id),
+    queryAll(
+      `SELECT id, violation_type, violation_count, severity, details, occurred_at
+       FROM exam_violations
+       WHERE attempt_id = $1
+       ORDER BY id ASC`,
+      [id]
+    ),
+  ]);
+
   const summary = formatSummaryForAdmin({
     ...stored,
     result_id: stored.id,
@@ -650,51 +687,69 @@ function getAdminResultDetails(attemptId) {
   return {
     result: summary,
     questions: evalRows.map(formatQuestionEvaluationRow),
-    violations,
+    violations: violations.map((v) => ({ ...v, occurred_at: toIso(v.occurred_at) })),
   };
 }
 
-const setQuizResultsReleasedTx = db.transaction((quizId, releasedFlag) => {
+async function setQuizResultsReleasedTx(quizId, releasedFlag) {
   const id = Number.parseInt(quizId, 10);
   if (!Number.isInteger(id) || id < 1) {
     throw createResultError('Invalid quiz ID.', 400);
   }
-  const quiz = getQuizForEvalStmt.get(id);
-  if (!quiz) {
-    throw createResultError('Quiz not found.', 404);
-  }
 
-  if (releasedFlag) {
-    // Finalize any expired active attempts on this quiz and ensure evaluation rows exist
-    const nowMs = Date.now();
-    const nowIso = new Date(nowMs).toISOString();
-    const activeRows = listExpiredActiveAttemptsForQuizStmt.all(id);
-    for (const row of activeRows) {
-      if (row.expires_at && nowMs >= new Date(row.expires_at).getTime()) {
-        evaluateAndFinalizeAttemptTx(row.id, 'auto_submitted', nowIso);
+  return withTransaction(async (client) => {
+    const quiz = await queryOne(
+      'SELECT id, title, total_questions, marks_per_question, total_marks, results_released FROM quizzes WHERE id = $1 FOR UPDATE',
+      [id],
+      client
+    );
+    if (!quiz) {
+      throw createResultError('Quiz not found.', 404);
+    }
+
+    if (releasedFlag) {
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const activeRows = await queryAll(
+        "SELECT id, expires_at FROM exam_attempts WHERE quiz_id = $1 AND status = 'in_progress' FOR UPDATE",
+        [id],
+        client
+      );
+      for (const row of activeRows) {
+        if (row.expires_at && nowMs >= new Date(row.expires_at).getTime()) {
+          await evaluateAndFinalizeAttemptTx(row.id, 'auto_submitted', nowIso, client);
+        }
+      }
+      await backfillMissingResultsTx(client);
+
+      const evalCountRow = await queryOne(
+        'SELECT COUNT(*)::int AS count FROM exam_results WHERE quiz_id = $1',
+        [id],
+        client
+      );
+      if (evalCountRow.count < 1) {
+        throw createResultError(
+          'Cannot release results before at least one attempt has been submitted and evaluated.',
+          400,
+          'NO_EVALUATED_RESULTS'
+        );
       }
     }
-    backfillMissingResultsTx();
 
-    const evaluatedCount = countEvaluatedResultsForQuizStmt.get(id).count;
-    if (evaluatedCount < 1) {
-      throw createResultError(
-        'Cannot release results before at least one attempt has been submitted and evaluated.',
-        400,
-        'NO_EVALUATED_RESULTS'
-      );
-    }
-  }
+    const val = releasedFlag ? 1 : 0;
+    await client.query('UPDATE quizzes SET results_released = $1 WHERE id = $2', [val, id]);
+    await client.query('UPDATE exam_results SET results_released = $1 WHERE quiz_id = $2', [
+      val,
+      id,
+    ]);
 
-  const val = releasedFlag ? 1 : 0;
-  updateQuizReleaseFlagStmt.run(val, id);
-  updateExamResultsReleaseFlagStmt.run(val, id);
-  return {
-    quiz_id: id,
-    quiz_title: quiz.title,
-    results_released: Boolean(val),
-  };
-});
+    return {
+      quiz_id: id,
+      quiz_title: quiz.title,
+      results_released: Boolean(val),
+    };
+  });
+}
 
 function escapeCsvCell(value) {
   let str = String(value ?? '');
@@ -707,8 +762,8 @@ function escapeCsvCell(value) {
   return str;
 }
 
-function exportAdminResultsCsv({ quizId = null, status = '', search = '' } = {}) {
-  const rows = listAdminResults({ quizId, status, search });
+async function exportAdminResultsCsv({ quizId = null, status = '', search = '' } = {}) {
+  const rows = await listAdminResults({ quizId, status, search });
   const headers = [
     'Attempt ID',
     'Student Name',

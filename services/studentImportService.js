@@ -4,7 +4,7 @@ const path = require('path');
 const bcrypt = require('bcrypt');
 const { parse: parseCsv } = require('csv-parse/sync');
 const XLSX = require('xlsx');
-const { db, SAFE_STUDENT_COLUMNS } = require('../config/database');
+const { SAFE_STUDENT_COLUMNS, queryAll, queryOne, withTransaction } = require('../config/database');
 const {
   BCRYPT_SALT_ROUNDS,
   generateTemporaryPassword,
@@ -14,37 +14,6 @@ const REQUIRED_COLUMNS = ['name', 'roll_number', 'email'];
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const ALLOWED_ROSTER_EXTENSIONS = new Set(['.csv', '.xlsx', '.xls']);
 
-function getRostersDir() {
-  const configured = process.env.ROSTER_UPLOAD_DIR;
-  const dir = configured
-    ? path.resolve(configured)
-    : path.join(__dirname, '..', 'uploads', 'rosters');
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-  return dir;
-}
-
-const findStudentConflictStmt = db.prepare(
-  'SELECT id, roll_number, email, is_active FROM students WHERE roll_number = ? OR email = ?'
-);
-const insertStudentStmt = db.prepare(
-  `INSERT INTO students (roll_number, name, email, password_hash, must_change_password, is_active)
-   VALUES (?, ?, ?, ?, 1, 1)`
-);
-const countAllStudentsStmt = db.prepare(
-  'SELECT COUNT(*) AS total FROM students WHERE is_active = 1'
-);
-const insertImportFileStmt = db.prepare(
-  `INSERT INTO student_import_files
-     (original_filename, stored_filename, file_size_bytes, total_rows, imported_count, duplicate_count, status)
-   VALUES (?, ?, ?, ?, ?, ?, ?)`
-);
-const insertImportRecordStmt = db.prepare(
-  `INSERT OR IGNORE INTO student_import_records (import_file_id, student_id, action)
-   VALUES (?, ?, ?)`
-);
-
 function createValidationError(message, extra = {}) {
   const err = new Error(message);
   err.status = 400;
@@ -52,22 +21,26 @@ function createValidationError(message, extra = {}) {
   return err;
 }
 
+function getFileBuffer(fileOrPath) {
+  if (Buffer.isBuffer(fileOrPath)) {
+    return fileOrPath;
+  }
+  if (typeof fileOrPath === 'string') {
+    return fs.readFileSync(fileOrPath);
+  }
+  throw createValidationError('Uploaded file data is missing.');
+}
+
 /**
  * Verifies the uploaded file's magic bytes / signature match its declared extension.
  */
-function validateActualFileFormat(filePath, ext) {
-  const stats = fs.statSync(filePath);
-  if (stats.size === 0) {
+function validateActualFileFormat(fileOrPath, ext) {
+  const buf = getFileBuffer(fileOrPath);
+  if (buf.length === 0) {
     throw createValidationError('The uploaded file is empty.');
   }
 
-  const fd = fs.openSync(filePath, 'r');
-  const headerBuf = Buffer.alloc(Math.min(stats.size, 8192));
-  try {
-    fs.readSync(fd, headerBuf, 0, headerBuf.length, 0);
-  } finally {
-    fs.closeSync(fd);
-  }
+  const headerBuf = buf.subarray(0, Math.min(buf.length, 8192));
 
   const isZip =
     headerBuf.length >= 4 &&
@@ -93,7 +66,7 @@ function validateActualFileFormat(filePath, ext) {
         'Invalid .xlsx file format. File contents do not match an Excel (.xlsx) workbook.'
       );
     }
-    return;
+    return buf;
   }
 
   if (ext === '.xls') {
@@ -102,7 +75,7 @@ function validateActualFileFormat(filePath, ext) {
         'Invalid .xls file format. File contents do not match a legacy Excel (.xls) workbook.'
       );
     }
-    return;
+    return buf;
   }
 
   if (ext === '.csv') {
@@ -111,7 +84,7 @@ function validateActualFileFormat(filePath, ext) {
         'Invalid .csv file format. Binary content is not allowed in a CSV file.'
       );
     }
-    return;
+    return buf;
   }
 
   throw createValidationError(
@@ -122,8 +95,8 @@ function validateActualFileFormat(filePath, ext) {
 /**
  * Extracts raw 2D string rows from CSV while preserving leading zeros.
  */
-function readCsvRows(filePath) {
-  const rawText = fs.readFileSync(filePath, 'utf8');
+function readCsvRows(buffer) {
+  const rawText = buffer.toString('utf8');
   if (!rawText.trim()) {
     throw createValidationError('The uploaded CSV file contains no data.');
   }
@@ -145,10 +118,11 @@ function readCsvRows(filePath) {
  * Extracts raw 2D string rows from Excel (.xlsx / .xls), preferring formatted display text
  * so leading zeros in roll numbers are preserved.
  */
-function readExcelRows(filePath) {
+function readExcelRows(buffer) {
   let workbook;
   try {
-    workbook = XLSX.readFile(filePath, {
+    workbook = XLSX.read(buffer, {
+      type: 'buffer',
       raw: false,
       cellText: true,
       cellDates: false,
@@ -198,22 +172,22 @@ function validateRosterRows(rawRows) {
     throw createValidationError('The uploaded file is empty.');
   }
 
-  const headerRow = rawRows[0].map((cell) =>
-    String(cell === undefined || cell === null ? '' : cell)
+  const headerRow = rawRows[0].map((col) =>
+    String(col || '')
       .trim()
       .toLowerCase()
+      .replace(/[\s-]+/g, '_')
   );
 
   const columnIndexMap = {};
-  headerRow.forEach((headerName, index) => {
-    if (headerName && !(headerName in columnIndexMap)) {
-      columnIndexMap[headerName] = index;
+  REQUIRED_COLUMNS.forEach((requiredCol) => {
+    const idx = headerRow.indexOf(requiredCol);
+    if (idx !== -1) {
+      columnIndexMap[requiredCol] = idx;
     }
   });
 
-  const missingColumns = REQUIRED_COLUMNS.filter(
-    (col) => !(col in columnIndexMap)
-  );
+  const missingColumns = REQUIRED_COLUMNS.filter((col) => !(col in columnIndexMap));
   if (missingColumns.length > 0) {
     throw createValidationError(
       `Missing required column(s): ${missingColumns.join(', ')}. Required columns are: name, roll_number, email.`
@@ -236,7 +210,7 @@ function validateRosterRows(rawRows) {
   const seenEmails = new Map();
 
   dataRows.forEach((row, idx) => {
-    const rowNumber = idx + 2; // 1-based spreadsheet row number (row 1 is header)
+    const rowNumber = idx + 2;
     const isCompletelyBlank = row.every(
       (cell) => String(cell === undefined || cell === null ? '' : cell).trim() === ''
     );
@@ -317,15 +291,14 @@ function validateRosterRows(rawRows) {
 }
 
 /**
- * Validates and imports student rows from a temporary CSV/Excel file inside a transaction.
- * Generates and hashes initial temporary passwords on the backend for new students without
- * overwriting existing student password hashes.
+ * Validates and imports student rows from a CSV/Excel buffer inside a PostgreSQL transaction.
+ * Stores retained file bytes in PostgreSQL (`student_import_files.file_content`) cleanly for serverless hosts.
  */
-async function importStudentsFromFile(filePath, originalName) {
-  const ext = path.extname(originalName || filePath || '').toLowerCase();
-  validateActualFileFormat(filePath, ext);
+async function importStudentsFromFile(fileOrPath, originalName, mimeType = 'application/octet-stream') {
+  const ext = path.extname(originalName || (typeof fileOrPath === 'string' ? fileOrPath : '') || '').toLowerCase();
+  const buffer = validateActualFileFormat(fileOrPath, ext);
 
-  const rawRows = ext === '.csv' ? readCsvRows(filePath) : readExcelRows(filePath);
+  const rawRows = ext === '.csv' ? readCsvRows(buffer) : readExcelRows(buffer);
   const { totalRows, validRows, invalidRows } = validateRosterRows(rawRows);
 
   if (invalidRows.length > 0) {
@@ -346,7 +319,10 @@ async function importStudentsFromFile(filePath, originalName) {
   // Pre-hash temporary passwords asynchronously only for non-conflicting new rows
   const preparedRows = [];
   for (const row of validRows) {
-    const existing = findStudentConflictStmt.get(row.roll_number, row.email);
+    const existing = await queryOne(
+      'SELECT id, roll_number, email, is_active FROM students WHERE LOWER(roll_number) = LOWER($1) OR LOWER(email) = LOWER($2)',
+      [row.roll_number, row.email]
+    );
     if (existing) {
       preparedRows.push({ row, existing, passwordHash: null });
       continue;
@@ -354,42 +330,36 @@ async function importStudentsFromFile(filePath, originalName) {
 
     const tempPw = generateTemporaryPassword(row.name, row.roll_number);
     if (!tempPw.valid) {
-      throw createValidationError(
-        `Row ${row.rowNumber}: ${tempPw.reason}`
-      );
+      throw createValidationError(`Row ${row.rowNumber}: ${tempPw.reason}`);
     }
     const passwordHash = await bcrypt.hash(tempPw.password, BCRYPT_SALT_ROUNDS);
     preparedRows.push({ row, existing: null, passwordHash });
   }
 
+  const safeExt = ALLOWED_ROSTER_EXTENSIONS.has(ext) ? ext : '.csv';
+  const storedFilename = `${crypto.randomUUID()}${safeExt}`;
+  const safeOriginalFilename = path.basename(originalName || `roster${safeExt}`);
+
   const imported = [];
   const conflicts = [];
 
-  const fileStats = fs.statSync(filePath);
-  const rostersDir = getRostersDir();
-  const safeExt = ALLOWED_ROSTER_EXTENSIONS.has(ext) ? ext : '.csv';
-  const storedFilename = `${crypto.randomUUID()}${safeExt}`;
-  const storedFilePath = path.join(rostersDir, storedFilename);
-  const safeOriginalFilename = path.basename(originalName || `roster${safeExt}`);
-
-  fs.copyFileSync(filePath, storedFilePath);
-
-  let importFileId = null;
-  const runImport = db.transaction(() => {
-    const fileRes = insertImportFileStmt.run(
-      safeOriginalFilename,
-      storedFilename,
-      fileStats.size,
-      totalRows,
-      0,
-      0,
-      'imported'
+  const importFileId = await withTransaction(async (client) => {
+    const fileRes = await client.query(
+      `INSERT INTO student_import_files
+         (original_filename, stored_filename, mime_type, file_content, file_size_bytes, total_rows, imported_count, duplicate_count, status)
+       VALUES ($1, $2, $3, $4, $5, $6, 0, 0, 'imported')
+       RETURNING id`,
+      [safeOriginalFilename, storedFilename, mimeType || 'application/octet-stream', buffer, buffer.length, totalRows]
     );
-    importFileId = Number(fileRes.lastInsertRowid);
+    const createdFileId = Number(fileRes.rows[0].id);
 
     for (const item of preparedRows) {
       const { row } = item;
-      const existing = findStudentConflictStmt.get(row.roll_number, row.email);
+      const conflictRes = await client.query(
+        'SELECT id, roll_number, email, is_active FROM students WHERE LOWER(roll_number) = LOWER($1) OR LOWER(email) = LOWER($2)',
+        [row.roll_number, row.email]
+      );
+      const existing = conflictRes.rows[0] || null;
       if (existing) {
         const reasons = [];
         if (existing.roll_number.toLowerCase() === row.roll_number.toLowerCase()) {
@@ -410,19 +380,29 @@ async function importStudentsFromFile(filePath, originalName) {
           reason: reasons.join('; '),
         });
         if (existing.is_active === 1) {
-          insertImportRecordStmt.run(importFileId, existing.id, 'duplicate_matched');
+          await client.query(
+            `INSERT INTO student_import_records (import_file_id, student_id, action)
+             VALUES ($1, $2, 'duplicate_matched')
+             ON CONFLICT (import_file_id, student_id) DO NOTHING`,
+            [createdFileId, existing.id]
+          );
         }
         continue;
       }
 
-      const result = insertStudentStmt.run(
-        row.roll_number,
-        row.name,
-        row.email,
-        item.passwordHash
+      const insRes = await client.query(
+        `INSERT INTO students (roll_number, name, email, password_hash, must_change_password, is_active)
+         VALUES ($1, $2, $3, $4, 1, 1)
+         RETURNING id`,
+        [row.roll_number, row.name, row.email, item.passwordHash]
       );
-      const newStudentId = Number(result.lastInsertRowid);
-      insertImportRecordStmt.run(importFileId, newStudentId, 'created');
+      const newStudentId = Number(insRes.rows[0].id);
+      await client.query(
+        `INSERT INTO student_import_records (import_file_id, student_id, action)
+         VALUES ($1, $2, 'created')
+         ON CONFLICT (import_file_id, student_id) DO NOTHING`,
+        [createdFileId, newStudentId]
+      );
       imported.push({
         rowNumber: row.rowNumber,
         id: newStudentId,
@@ -434,29 +414,19 @@ async function importStudentsFromFile(filePath, originalName) {
     }
 
     const finalStatus = imported.length > 0 ? 'imported' : 'partial';
-    db.prepare(
-      'UPDATE student_import_files SET imported_count = ?, duplicate_count = ?, status = ? WHERE id = ?'
-    ).run(imported.length, conflicts.length, finalStatus, importFileId);
-  });
+    await client.query(
+      'UPDATE student_import_files SET imported_count = $1, duplicate_count = $2, status = $3 WHERE id = $4',
+      [imported.length, conflicts.length, finalStatus, createdFileId]
+    );
 
-  try {
-    runImport();
-  } catch (err) {
-    if (fs.existsSync(storedFilePath)) {
-      try {
-        fs.unlinkSync(storedFilePath);
-      } catch {
-        // Ignore cleanup failure
-      }
-    }
-    throw err;
-  }
+    return createdFileId;
+  });
 
   return {
     importFile: {
       id: importFileId,
       original_filename: safeOriginalFilename,
-      file_size_bytes: fileStats.size,
+      file_size_bytes: buffer.length,
       status: imported.length > 0 ? 'imported' : 'partial',
     },
     summary: {
@@ -478,7 +448,7 @@ function escapeLikePattern(term) {
 /**
  * Returns paginated active registered students without exposing password_hash.
  */
-function listStudents({ search = '', page = 1, limit = 10 }) {
+async function listStudents({ search = '', page = 1, limit = 10 } = {}) {
   const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
   const safeLimit = Math.min(100, Math.max(1, Number.parseInt(limit, 10) || 10));
   const offset = (safePage - 1) * safeLimit;
@@ -486,32 +456,32 @@ function listStudents({ search = '', page = 1, limit = 10 }) {
 
   if (trimmedSearch) {
     const pattern = `%${escapeLikePattern(trimmedSearch)}%`;
-    const total = db
-      .prepare(
-        `SELECT COUNT(*) AS total
+    const [countRow, students] = await Promise.all([
+      queryOne(
+        `SELECT COUNT(*)::int AS total
          FROM students
          WHERE is_active = 1
-           AND (name LIKE ? ESCAPE '\\'
-             OR roll_number LIKE ? ESCAPE '\\'
-             OR email LIKE ? ESCAPE '\\')`
-      )
-      .get(pattern, pattern, pattern).total;
-
-    const students = db
-      .prepare(
+           AND (name ILIKE $1 ESCAPE '\\'
+             OR roll_number ILIKE $1 ESCAPE '\\'
+             OR email ILIKE $1 ESCAPE '\\')`,
+        [pattern]
+      ),
+      queryAll(
         `SELECT ${SAFE_STUDENT_COLUMNS},
-                (SELECT COUNT(*) FROM exam_attempts ea WHERE ea.student_id = students.id) AS attempt_count,
-                (SELECT COUNT(*) FROM exam_attempts ea WHERE ea.student_id = students.id AND ea.status = 'in_progress') AS active_attempt_count
+                (SELECT COUNT(*)::int FROM exam_attempts ea WHERE ea.student_id = students.id) AS attempt_count,
+                (SELECT COUNT(*)::int FROM exam_attempts ea WHERE ea.student_id = students.id AND ea.status = 'in_progress') AS active_attempt_count
          FROM students
          WHERE is_active = 1
-           AND (name LIKE ? ESCAPE '\\'
-             OR roll_number LIKE ? ESCAPE '\\'
-             OR email LIKE ? ESCAPE '\\')
+           AND (name ILIKE $1 ESCAPE '\\'
+             OR roll_number ILIKE $1 ESCAPE '\\'
+             OR email ILIKE $1 ESCAPE '\\')
          ORDER BY id DESC
-         LIMIT ? OFFSET ?`
-      )
-      .all(pattern, pattern, pattern, safeLimit, offset);
+         LIMIT $2 OFFSET $3`,
+        [pattern, safeLimit, offset]
+      ),
+    ]);
 
+    const total = Number(countRow ? countRow.total : 0);
     return {
       students,
       pagination: {
@@ -523,19 +493,21 @@ function listStudents({ search = '', page = 1, limit = 10 }) {
     };
   }
 
-  const total = countAllStudentsStmt.get().total;
-  const students = db
-    .prepare(
+  const [countRow, students] = await Promise.all([
+    queryOne('SELECT COUNT(*)::int AS total FROM students WHERE is_active = 1'),
+    queryAll(
       `SELECT ${SAFE_STUDENT_COLUMNS},
-              (SELECT COUNT(*) FROM exam_attempts ea WHERE ea.student_id = students.id) AS attempt_count,
-              (SELECT COUNT(*) FROM exam_attempts ea WHERE ea.student_id = students.id AND ea.status = 'in_progress') AS active_attempt_count
+              (SELECT COUNT(*)::int FROM exam_attempts ea WHERE ea.student_id = students.id) AS attempt_count,
+              (SELECT COUNT(*)::int FROM exam_attempts ea WHERE ea.student_id = students.id AND ea.status = 'in_progress') AS active_attempt_count
        FROM students
        WHERE is_active = 1
        ORDER BY id DESC
-       LIMIT ? OFFSET ?`
-    )
-    .all(safeLimit, offset);
+       LIMIT $1 OFFSET $2`,
+      [safeLimit, offset]
+    ),
+  ]);
 
+  const total = Number(countRow ? countRow.total : 0);
   return {
     students,
     pagination: {
@@ -547,13 +519,13 @@ function listStudents({ search = '', page = 1, limit = 10 }) {
   };
 }
 
-function getStudentCount() {
-  return countAllStudentsStmt.get().total;
+async function getStudentCount() {
+  const row = await queryOne('SELECT COUNT(*)::int AS total FROM students WHERE is_active = 1');
+  return Number(row ? row.total : 0);
 }
 
 module.exports = {
   REQUIRED_COLUMNS,
-  getRostersDir,
   validateActualFileFormat,
   validateRosterRows,
   importStudentsFromFile,

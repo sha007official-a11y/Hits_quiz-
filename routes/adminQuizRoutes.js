@@ -17,9 +17,9 @@ const router = express.Router();
 
 router.use(requireAdminAuth);
 
-router.get('/', (req, res, next) => {
+router.get('/', async (req, res, next) => {
   try {
-    const quizzes = listAdminQuizzes();
+    const quizzes = await listAdminQuizzes();
     return res.status(200).json({
       status: 'ok',
       quizzes,
@@ -29,9 +29,9 @@ router.get('/', (req, res, next) => {
   }
 });
 
-router.get('/:id', (req, res, next) => {
+router.get('/:id', async (req, res, next) => {
   try {
-    const details = getAdminQuizDetails(req.params.id);
+    const details = await getAdminQuizDetails(req.params.id);
     return res.status(200).json({
       status: 'ok',
       ...details,
@@ -41,9 +41,9 @@ router.get('/:id', (req, res, next) => {
   }
 });
 
-router.post('/', (req, res, next) => {
+router.post('/', async (req, res, next) => {
   try {
-    const quiz = createQuizFromBank(req.body || {});
+    const quiz = await createQuizFromBank(req.body || {});
     return res.status(201).json({
       status: 'ok',
       message: 'Quiz created successfully.',
@@ -54,9 +54,9 @@ router.post('/', (req, res, next) => {
   }
 });
 
-router.put('/:id', (req, res, next) => {
+router.put('/:id', async (req, res, next) => {
   try {
-    const quiz = updateDraftQuiz(req.params.id, req.body || {});
+    const quiz = await updateDraftQuiz(req.params.id, req.body || {});
     return res.status(200).json({
       status: 'ok',
       message: 'Draft quiz updated successfully.',
@@ -67,10 +67,10 @@ router.put('/:id', (req, res, next) => {
   }
 });
 
-router.patch('/:id/status', (req, res, next) => {
+router.patch('/:id/status', async (req, res, next) => {
   try {
     const status = req.body ? req.body.status : '';
-    const quiz = updateQuizStatus(req.params.id, status);
+    const quiz = await updateQuizStatus(req.params.id, status);
     return res.status(200).json({
       status: 'ok',
       message: `Quiz status updated to ${quiz.status}.`,
@@ -81,9 +81,9 @@ router.patch('/:id/status', (req, res, next) => {
   }
 });
 
-router.delete('/:id', (req, res, next) => {
+router.delete('/:id', async (req, res, next) => {
   try {
-    const result = deleteDraftQuiz(req.params.id);
+    const result = await deleteDraftQuiz(req.params.id);
     return res.status(200).json({
       status: 'ok',
       message: `Draft quiz "${result.title}" deleted.`,
@@ -94,9 +94,9 @@ router.delete('/:id', (req, res, next) => {
   }
 });
 
-router.get('/:id/results', (req, res, next) => {
+router.get('/:id/results', async (req, res, next) => {
   try {
-    const results = listAdminResults(req.params.id);
+    const results = await listAdminResults(req.params.id);
     return res.status(200).json({
       status: 'ok',
       results,
@@ -106,12 +106,12 @@ router.get('/:id/results', (req, res, next) => {
   }
 });
 
-router.patch('/:id/release-results', (req, res, next) => {
+router.patch('/:id/release-results', async (req, res, next) => {
   try {
     const released = Boolean(
       req.body && (req.body.released === true || req.body.released === 1 || req.body.released === 'true')
     );
-    const updated = setQuizResultsReleasedTx(req.params.id, released);
+    const updated = await setQuizResultsReleasedTx(req.params.id, released);
     return res.status(200).json({
       status: 'ok',
       message: updated.results_released

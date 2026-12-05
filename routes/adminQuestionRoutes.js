@@ -2,7 +2,6 @@ const express = require('express');
 const { requireAdminAuth } = require('../middleware/authMiddleware');
 const {
   uploadQuestionFileMiddleware,
-  removeTempFile,
 } = require('../middleware/uploadMiddleware');
 const {
   extractQuestionsFromFile,
@@ -19,9 +18,8 @@ router.post(
   '/extract',
   uploadQuestionFileMiddleware,
   async (req, res, next) => {
-    const tempPath = req.file ? req.file.path : null;
     try {
-      if (!req.file) {
+      if (!req.file || !req.file.buffer) {
         return res.status(400).json({
           status: 'error',
           message: 'Please select a question file to upload.',
@@ -31,7 +29,7 @@ router.post(
       const questionSetId =
         req.body && req.body.question_set_id ? req.body.question_set_id : req.query.question_set_id;
       const result = await extractQuestionsFromFile(
-        tempPath,
+        req.file.buffer,
         req.file.originalname,
         { questionSetId }
       );
@@ -43,17 +41,15 @@ router.post(
       });
     } catch (err) {
       return next(err);
-    } finally {
-      removeTempFile(tempPath);
     }
   }
 );
 
-router.post('/approve', (req, res, next) => {
+router.post('/approve', async (req, res, next) => {
   try {
     const body = req.body || {};
     const questions = body.questions || null;
-    const result = saveApprovedQuestions(questions, {
+    const result = await saveApprovedQuestions(questions, {
       question_set_id: body.question_set_id,
       set_title: body.set_title,
       set_description: body.set_description,
@@ -71,9 +67,9 @@ router.post('/approve', (req, res, next) => {
   }
 });
 
-router.post('/', (req, res, next) => {
+router.post('/', async (req, res, next) => {
   try {
-    const result = addSingleQuestion(req.body || {});
+    const result = await addSingleQuestion(req.body || {});
     return res.status(201).json({
       status: 'ok',
       message: result.questionSet
@@ -86,10 +82,10 @@ router.post('/', (req, res, next) => {
   }
 });
 
-router.get('/', (req, res, next) => {
+router.get('/', async (req, res, next) => {
   try {
     const all = req.query.all === 'true';
-    const result = listQuestionBank({
+    const result = await listQuestionBank({
       search: req.query.search,
       page: req.query.page,
       limit: req.query.limit,

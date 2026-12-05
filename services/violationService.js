@@ -1,4 +1,4 @@
-const { db } = require('../config/database');
+const { queryAll, withTransaction } = require('../config/database');
 const { evaluateAndFinalizeAttemptTx } = require('./resultEvaluationService');
 
 const MAX_CONFIRMED_VIOLATIONS = 2;
@@ -19,58 +19,35 @@ function createViolationError(message, status = 400, code = undefined) {
   return err;
 }
 
-const getAttemptByIdStmt = db.prepare(
-  `SELECT id, student_id, quiz_id, started_at, expires_at, submitted_at, score, status, violation_count
-   FROM exam_attempts
-   WHERE id = ?`
-);
-
-const getQuizByIdStmt = db.prepare(
-  `SELECT id, title, duration_minutes, total_questions, total_marks, results_released
-   FROM quizzes
-   WHERE id = ?`
-);
-
-const getLatestConfirmedViolationStmt = db.prepare(
-  `SELECT id, violation_type, violation_count, occurred_at
-   FROM exam_violations
-   WHERE attempt_id = ? AND severity = 'confirmed'
-   ORDER BY id DESC
-   LIMIT 1`
-);
-
-const insertViolationStmt = db.prepare(
-  `INSERT INTO exam_violations (student_id, attempt_id, violation_type, violation_count, severity, details, occurred_at)
-   VALUES (?, ?, ?, ?, ?, ?, ?)`
-);
-
-const updateAttemptViolationCountStmt = db.prepare(
-  `UPDATE exam_attempts
-   SET violation_count = ?
-   WHERE id = ? AND status = 'in_progress'`
-);
-
-const getViolationsForAttemptStmt = db.prepare(
-  `SELECT id, student_id, attempt_id, violation_type, violation_count, severity, details, occurred_at
-   FROM exam_violations
-   WHERE attempt_id = ?
-   ORDER BY id ASC`
-);
-
 function isExpired(attempt, nowMs = Date.now()) {
   if (!attempt || !attempt.expires_at) return false;
   const expMs = new Date(attempt.expires_at).getTime();
   return !Number.isNaN(expMs) && nowMs >= expMs;
 }
 
-const recordViolationTx = db.transaction(
-  (studentId, attemptId, rawType, rawSeverity = 'confirmed', rawDetails = '') => {
-    const id = Number.parseInt(attemptId, 10);
-    if (!Number.isInteger(id) || id < 1) {
-      throw createViolationError('Invalid attempt ID.', 400);
-    }
+function toIso(val) {
+  return val instanceof Date ? val.toISOString() : val;
+}
 
-    const attempt = getAttemptByIdStmt.get(id);
+async function recordAttemptViolation(studentId, attemptId, payload = {}) {
+  const id = Number.parseInt(attemptId, 10);
+  if (!Number.isInteger(id) || id < 1) {
+    throw createViolationError('Invalid attempt ID.', 400);
+  }
+
+  const rawType = payload ? payload.violation_type : 'focus_loss';
+  const rawSeverity = payload ? payload.severity : 'confirmed';
+  const rawDetails = payload ? payload.details : '';
+
+  return withTransaction(async (client) => {
+    const attemptRes = await client.query(
+      `SELECT id, student_id, quiz_id, started_at, expires_at, submitted_at, score, status, violation_count
+       FROM exam_attempts
+       WHERE id = $1
+       FOR UPDATE`,
+      [id]
+    );
+    const attempt = attemptRes.rows[0];
     if (!attempt) {
       throw createViolationError('Exam attempt not found.', 404);
     }
@@ -81,11 +58,14 @@ const recordViolationTx = db.transaction(
       );
     }
 
-    const quiz = getQuizByIdStmt.get(attempt.quiz_id);
+    const quizRes = await client.query(
+      'SELECT id, title, duration_minutes, total_questions, total_marks, results_released FROM quizzes WHERE id = $1',
+      [attempt.quiz_id]
+    );
+    const quiz = quizRes.rows[0];
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
 
-    // Never penalize already completed, submitted, auto-submitted, or cancelled attempts
     if (attempt.status !== 'in_progress') {
       return {
         counted: false,
@@ -99,7 +79,7 @@ const recordViolationTx = db.transaction(
     }
 
     if (isExpired(attempt, nowMs)) {
-      const finalized = evaluateAndFinalizeAttemptTx(id, 'auto_submitted', nowIso);
+      const finalized = await evaluateAndFinalizeAttemptTx(id, 'auto_submitted', nowIso, client);
       return {
         counted: false,
         ignored: true,
@@ -120,16 +100,11 @@ const recordViolationTx = db.transaction(
         : 'confirmed';
     const details = String(rawDetails || '').trim().slice(0, 250);
 
-    // Record uncertain browser/OS events separately without counting toward cancellation
     if (severity === 'uncertain') {
-      insertViolationStmt.run(
-        studentId,
-        id,
-        violationType,
-        attempt.violation_count || 0,
-        'uncertain',
-        details,
-        nowIso
+      await client.query(
+        `INSERT INTO exam_violations (student_id, attempt_id, violation_type, violation_count, severity, details, occurred_at)
+         VALUES ($1, $2, $3, $4, 'uncertain', $5, $6)`,
+        [studentId, id, violationType, attempt.violation_count || 0, details, nowIso]
       );
       return {
         counted: false,
@@ -141,8 +116,15 @@ const recordViolationTx = db.transaction(
       };
     }
 
-    // Server-side duplicate suppression (e.g. blur + visibilitychange firing together)
-    const latest = getLatestConfirmedViolationStmt.get(id);
+    const latestRes = await client.query(
+      `SELECT id, violation_type, violation_count, occurred_at
+       FROM exam_violations
+       WHERE attempt_id = $1 AND severity = 'confirmed'
+       ORDER BY id DESC
+       LIMIT 1`,
+      [id]
+    );
+    const latest = latestRes.rows[0];
     if (latest && latest.occurred_at) {
       const lastMs = new Date(latest.occurred_at).getTime();
       if (!Number.isNaN(lastMs) && nowMs - lastMs < DUPLICATE_EVENT_WINDOW_MS) {
@@ -157,14 +139,23 @@ const recordViolationTx = db.transaction(
       }
     }
 
-    // Backend solely computes next count (ignoring any frontend-supplied count)
     const nextCount = Math.min(
       MAX_CONFIRMED_VIOLATIONS,
       (attempt.violation_count || 0) + 1
     );
-    const updateInfo = updateAttemptViolationCountStmt.run(nextCount, id);
-    if (updateInfo.changes === 0) {
-      const concurrent = getAttemptByIdStmt.get(id);
+
+    const updRes = await client.query(
+      `UPDATE exam_attempts
+       SET violation_count = $1
+       WHERE id = $2 AND status = 'in_progress'`,
+      [nextCount, id]
+    );
+    if (updRes.rowCount === 0) {
+      const concurrentRes = await client.query(
+        'SELECT status, violation_count FROM exam_attempts WHERE id = $1',
+        [id]
+      );
+      const concurrent = concurrentRes.rows[0];
       return {
         counted: false,
         ignored: true,
@@ -176,18 +167,14 @@ const recordViolationTx = db.transaction(
       };
     }
 
-    insertViolationStmt.run(
-      studentId,
-      id,
-      violationType,
-      nextCount,
-      'confirmed',
-      details,
-      nowIso
+    await client.query(
+      `INSERT INTO exam_violations (student_id, attempt_id, violation_type, violation_count, severity, details, occurred_at)
+       VALUES ($1, $2, $3, $4, 'confirmed', $5, $6)`,
+      [studentId, id, violationType, nextCount, details, nowIso]
     );
 
     if (nextCount >= MAX_CONFIRMED_VIOLATIONS) {
-      const finalized = evaluateAndFinalizeAttemptTx(id, 'cancelled', nowIso);
+      const finalized = await evaluateAndFinalizeAttemptTx(id, 'cancelled', nowIso, client);
       const cancelledAttempt = finalized.attempt;
       return {
         counted: true,
@@ -204,9 +191,9 @@ const recordViolationTx = db.transaction(
           quiz_title: quiz ? quiz.title : undefined,
           total_questions: quiz ? quiz.total_questions : undefined,
           total_marks: quiz ? quiz.total_marks : 0,
-          started_at: cancelledAttempt.started_at,
-          expires_at: cancelledAttempt.expires_at,
-          submitted_at: cancelledAttempt.submitted_at,
+          started_at: toIso(cancelledAttempt.started_at),
+          expires_at: toIso(cancelledAttempt.expires_at),
+          submitted_at: toIso(cancelledAttempt.submitted_at),
           remaining_seconds: 0,
           server_time: nowIso,
           status: cancelledAttempt.status,
@@ -229,21 +216,18 @@ const recordViolationTx = db.transaction(
       message:
         'Warning: You have switched away from the examination window. Please remain on the exam screen. Another detected violation may result in exam cancellation.',
     };
-  }
-);
-
-function recordAttemptViolation(studentId, attemptId, payload = {}) {
-  return recordViolationTx(
-    studentId,
-    attemptId,
-    payload ? payload.violation_type : 'focus_loss',
-    payload ? payload.severity : 'confirmed',
-    payload ? payload.details : ''
-  );
+  });
 }
 
-function listAttemptViolations(attemptId) {
-  return getViolationsForAttemptStmt.all(attemptId);
+async function listAttemptViolations(attemptId) {
+  const rows = await queryAll(
+    `SELECT id, student_id, attempt_id, violation_type, violation_count, severity, details, occurred_at
+     FROM exam_violations
+     WHERE attempt_id = $1
+     ORDER BY id ASC`,
+    [attemptId]
+  );
+  return rows.map((r) => ({ ...r, occurred_at: toIso(r.occurred_at) }));
 }
 
 module.exports = {

@@ -16,10 +16,10 @@ const router = express.Router();
 router.use(requireAdminAuth);
 
 // List all active (or archived if requested) question sets with question counts and quiz usage
-router.get('/', (req, res, next) => {
+router.get('/', async (req, res, next) => {
   try {
     const includeArchived = req.query.includeArchived === 'true';
-    const sets = listQuestionSets({ includeArchived });
+    const sets = await listQuestionSets({ includeArchived });
     return res.status(200).json({
       status: 'ok',
       sets,
@@ -30,10 +30,10 @@ router.get('/', (req, res, next) => {
 });
 
 // Create a new named question set (empty or populated with questions)
-router.post('/', (req, res, next) => {
+router.post('/', async (req, res, next) => {
   try {
     const { title, description, questions, skip_duplicates } = req.body || {};
-    const result = createQuestionSet({
+    const result = await createQuestionSet({
       title,
       description,
       questions,
@@ -51,9 +51,9 @@ router.post('/', (req, res, next) => {
 });
 
 // Edit an individual question inside a question set
-router.put('/questions/:questionId', (req, res, next) => {
+router.put('/questions/:questionId', async (req, res, next) => {
   try {
-    const result = updateQuestionInSetTx(req.params.questionId, req.body || {});
+    const result = await updateQuestionInSetTx(req.params.questionId, req.body || {});
     return res.status(200).json({
       status: 'ok',
       message:
@@ -68,9 +68,9 @@ router.put('/questions/:questionId', (req, res, next) => {
 });
 
 // Delete / safely archive an individual question from a set
-router.delete('/questions/:questionId', (req, res, next) => {
+router.delete('/questions/:questionId', async (req, res, next) => {
   try {
-    const result = deleteQuestionFromSetTx(req.params.questionId);
+    const result = await deleteQuestionFromSetTx(req.params.questionId);
     return res.status(200).json({
       status: 'ok',
       message:
@@ -85,9 +85,9 @@ router.delete('/questions/:questionId', (req, res, next) => {
 });
 
 // View a question set and all its active questions + quiz usage warnings
-router.get('/:id', (req, res, next) => {
+router.get('/:id', async (req, res, next) => {
   try {
-    const details = getQuestionSetDetails(req.params.id);
+    const details = await getQuestionSetDetails(req.params.id);
     return res.status(200).json({
       status: 'ok',
       ...details,
@@ -98,10 +98,10 @@ router.get('/:id', (req, res, next) => {
 });
 
 // Update set title and description
-router.put('/:id', (req, res, next) => {
+router.put('/:id', async (req, res, next) => {
   try {
     const { title, description } = req.body || {};
-    const details = updateQuestionSetMetadata(req.params.id, { title, description });
+    const details = await updateQuestionSetMetadata(req.params.id, { title, description });
     return res.status(200).json({
       status: 'ok',
       message: `Question set "${details.set.title}" updated.`,
@@ -113,10 +113,10 @@ router.put('/:id', (req, res, next) => {
 });
 
 // Replace a question set's questions with a newly uploaded & reviewed batch
-router.post('/:id/replace', (req, res, next) => {
+router.post('/:id/replace', async (req, res, next) => {
   try {
     const { title, description, questions, skip_duplicates } = req.body || {};
-    const result = replaceQuestionSetQuestionsTx(req.params.id, {
+    const result = await replaceQuestionSetQuestionsTx(req.params.id, {
       title,
       description,
       questions,
@@ -134,9 +134,9 @@ router.post('/:id/replace', (req, res, next) => {
 });
 
 // Delete or safely archive an entire question set
-router.delete('/:id', (req, res, next) => {
+router.delete('/:id', async (req, res, next) => {
   try {
-    const result = deleteQuestionSetSafelyTx(req.params.id);
+    const result = await deleteQuestionSetSafelyTx(req.params.id);
     return res.status(200).json({
       status: 'ok',
       message:

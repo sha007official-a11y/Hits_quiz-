@@ -1,14 +1,9 @@
-const crypto = require('crypto');
-const fs = require('fs');
 const path = require('path');
 const multer = require('multer');
 
-const configuredTmpDir = process.env.UPLOAD_TMP_DIR;
-const tmpUploadDir = configuredTmpDir
-  ? path.resolve(configuredTmpDir)
-  : path.join(__dirname, '..', 'uploads', 'tmp');
-const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB for student rosters
-const MAX_QUESTION_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB for PDF/DOCX question papers
+// Respect Vercel's 4.5 MB serverless function request body ceiling
+const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
+const MAX_QUESTION_UPLOAD_BYTES = 4 * 1024 * 1024;
 
 const ALLOWED_ROSTER_EXTENSIONS = new Set(['.csv', '.xlsx', '.xls']);
 const ALLOWED_QUESTION_EXTENSIONS = new Set([
@@ -20,24 +15,8 @@ const ALLOWED_QUESTION_EXTENSIONS = new Set([
   '.txt',
 ]);
 
-if (!fs.existsSync(tmpUploadDir)) {
-  fs.mkdirSync(tmpUploadDir, { recursive: true });
-}
-
-function createDiskUploadMiddleware(allowedExtensions, maxBytes, errorMessage) {
-  const storage = multer.diskStorage({
-    destination: (req, file, cb) => {
-      if (!fs.existsSync(tmpUploadDir)) {
-        fs.mkdirSync(tmpUploadDir, { recursive: true });
-      }
-      cb(null, tmpUploadDir);
-    },
-    filename: (req, file, cb) => {
-      const ext = path.extname(file.originalname || '').toLowerCase();
-      const safeExt = allowedExtensions.has(ext) ? ext : '';
-      cb(null, `${crypto.randomUUID()}${safeExt}`);
-    },
-  });
+function createMemoryUploadMiddleware(allowedExtensions, maxBytes, errorMessage) {
+  const storage = multer.memoryStorage();
 
   function fileFilter(req, file, cb) {
     const ext = path.extname(file.originalname || '').toLowerCase();
@@ -86,27 +65,20 @@ function createDiskUploadMiddleware(allowedExtensions, maxBytes, errorMessage) {
   };
 }
 
-const uploadStudentRosterMiddleware = createDiskUploadMiddleware(
+const uploadStudentRosterMiddleware = createMemoryUploadMiddleware(
   ALLOWED_ROSTER_EXTENSIONS,
   MAX_UPLOAD_BYTES,
   'Unsupported file type. Please upload a .csv, .xlsx, or .xls file.'
 );
 
-const uploadQuestionFileMiddleware = createDiskUploadMiddleware(
+const uploadQuestionFileMiddleware = createMemoryUploadMiddleware(
   ALLOWED_QUESTION_EXTENSIONS,
   MAX_QUESTION_UPLOAD_BYTES,
   'Unsupported file type. Please upload a .csv, .xlsx, .xls, .pdf, .docx, or .txt file.'
 );
 
-function removeTempFile(filePath) {
-  if (!filePath) return;
-  try {
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
-    }
-  } catch (err) {
-    console.error('Failed to clean up temporary upload:', err.message);
-  }
+function removeTempFile() {
+  // No-op with memoryStorage (kept for call-site compatibility)
 }
 
 module.exports = {
@@ -114,7 +86,6 @@ module.exports = {
   MAX_QUESTION_UPLOAD_BYTES,
   ALLOWED_EXTENSIONS: ALLOWED_ROSTER_EXTENSIONS,
   ALLOWED_QUESTION_EXTENSIONS,
-  tmpUploadDir,
   uploadStudentRosterMiddleware,
   uploadQuestionFileMiddleware,
   removeTempFile,

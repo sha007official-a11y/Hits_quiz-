@@ -2,7 +2,6 @@ const express = require('express');
 const { requireAdminAuth } = require('../middleware/authMiddleware');
 const {
   uploadStudentRosterMiddleware,
-  removeTempFile,
 } = require('../middleware/uploadMiddleware');
 const {
   importStudentsFromFile,
@@ -21,17 +20,19 @@ const router = express.Router();
 router.use(requireAdminAuth);
 
 router.post('/import', uploadStudentRosterMiddleware, async (req, res, next) => {
-  const tempPath = req.file ? req.file.path : null;
-
   try {
-    if (!req.file) {
+    if (!req.file || !req.file.buffer) {
       return res.status(400).json({
         status: 'error',
         message: 'Please select a CSV or Excel file to upload.',
       });
     }
 
-    const result = await importStudentsFromFile(tempPath, req.file.originalname);
+    const result = await importStudentsFromFile(
+      req.file.buffer,
+      req.file.originalname,
+      req.file.mimetype
+    );
 
     return res.status(200).json({
       status: 'ok',
@@ -48,14 +49,12 @@ router.post('/import', uploadStudentRosterMiddleware, async (req, res, next) => 
       });
     }
     return next(err);
-  } finally {
-    removeTempFile(tempPath);
   }
 });
 
-router.get('/', (req, res, next) => {
+router.get('/', async (req, res, next) => {
   try {
-    const result = listStudents({
+    const result = await listStudents({
       search: req.query.search,
       page: req.query.page,
       limit: req.query.limit,
@@ -70,9 +69,9 @@ router.get('/', (req, res, next) => {
   }
 });
 
-router.get('/count', (req, res, next) => {
+router.get('/count', async (req, res, next) => {
   try {
-    const totalStudents = getStudentCount();
+    const totalStudents = await getStudentCount();
     return res.status(200).json({
       status: 'ok',
       totalStudents,
@@ -82,9 +81,9 @@ router.get('/count', (req, res, next) => {
   }
 });
 
-router.get('/imports', (req, res, next) => {
+router.get('/imports', async (req, res, next) => {
   try {
-    const files = listStudentImportFiles();
+    const files = await listStudentImportFiles();
     return res.status(200).json({
       status: 'ok',
       files,
@@ -94,7 +93,7 @@ router.get('/imports', (req, res, next) => {
   }
 });
 
-router.delete('/imports/:id', (req, res, next) => {
+router.delete('/imports/:id', async (req, res, next) => {
   try {
     const body = req.body || {};
     const removeExclusiveStudents = Boolean(
@@ -108,7 +107,7 @@ router.delete('/imports/:id', (req, res, next) => {
         req.query.cancelActiveExams === 'true'
     );
 
-    const result = deleteStudentImportFileTx(req.params.id, {
+    const result = await deleteStudentImportFileTx(req.params.id, {
       removeExclusiveStudents,
       cancelActiveExams,
     });
@@ -135,10 +134,10 @@ router.delete('/imports/:id', (req, res, next) => {
   }
 });
 
-router.delete('/bulk', (req, res, next) => {
+router.delete('/bulk', async (req, res, next) => {
   try {
     const body = req.body || {};
-    const result = removeStudentsByIdsTx(body.studentIds, {
+    const result = await removeStudentsByIdsTx(body.studentIds, {
       cancelActiveExams: Boolean(body.cancelActiveExams === true || body.cancelActiveExams === 'true'),
     });
 
@@ -160,7 +159,7 @@ router.delete('/bulk', (req, res, next) => {
   }
 });
 
-router.delete('/:id', (req, res, next) => {
+router.delete('/:id', async (req, res, next) => {
   try {
     const body = req.body || {};
     const cancelActiveExams = Boolean(
@@ -177,7 +176,7 @@ router.delete('/:id', (req, res, next) => {
       });
     }
 
-    const result = removeStudentsByIdsTx([id], { cancelActiveExams });
+    const result = await removeStudentsByIdsTx([id], { cancelActiveExams });
     const removed = result.removedStudents[0];
 
     return res.status(200).json({
