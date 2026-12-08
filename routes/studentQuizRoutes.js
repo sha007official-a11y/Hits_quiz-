@@ -10,6 +10,7 @@ const {
   getAttemptStateForStudent,
   getAssignedQuestionsForAttempt,
   saveStudentAnswer,
+  advanceAttemptQuestion,
   submitStudentAttempt,
 } = require('../services/studentExamService');
 const {
@@ -105,6 +106,23 @@ router.post('/attempts/:attemptId/answer', async (req, res, next) => {
     return res.status(200).json({
       status: 'ok',
       saved,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/attempts/:attemptId/advance', async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const outcome = await advanceAttemptQuestion(req.student.id, req.params.attemptId, {
+      fromQuestionOrder: body.from_question_order,
+      questionId: body.question_id,
+      selectedAnswer: body.selected_answer ?? body.selected_option_id,
+    });
+    return res.status(200).json({
+      status: 'ok',
+      ...outcome,
     });
   } catch (err) {
     return next(err);

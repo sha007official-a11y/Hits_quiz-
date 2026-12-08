@@ -22,12 +22,15 @@ document.addEventListener('DOMContentLoaded', async () => {
   const examSaveStatus = document.getElementById('examSaveStatus');
   const retrySaveBtn = document.getElementById('retrySaveBtn');
   const examTimerBadge = document.getElementById('examTimerBadge');
+  const examTimerLabel = document.getElementById('examTimerLabel');
   const examTimerDisplay = document.getElementById('examTimerDisplay');
   const examTimerStatus = document.getElementById('examTimerStatus');
+  const examPhaseBanner = document.getElementById('examPhaseBanner');
   const examViolationBadge = document.getElementById('examViolationBadge');
   const examViolationCount = document.getElementById('examViolationCount');
   const examFullscreenStatus = document.getElementById('examFullscreenStatus');
   const examQuestionCounter = document.getElementById('examQuestionCounter');
+  const examQuestionSubhint = document.getElementById('examQuestionSubhint');
   const examQuestionMarks = document.getElementById('examQuestionMarks');
   const examQuestionText = document.getElementById('examQuestionText');
   const examOptionsGroup = document.getElementById('examOptionsGroup');
@@ -80,6 +83,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   let examLocked = false;
   let autoSubmitting = false;
   let pendingAutoSubmit = false;
+  let advancingQuestion = false;
+  let pendingQuestionAdvance = false;
+  let advanceRetryTimer = null;
+  let advanceRetryCount = 0;
   let copyRestrictionsActive = false;
   let lastRestrictionNoticeAt = 0;
   let restrictionNoticeTimer = null;
@@ -92,6 +99,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   const BLOCKED_SHORTCUT_KEYS = new Set(['c', 'x', 'v', 'a', 'u', 's', 'p']);
   const VIOLATION_DEBOUNCE_MS = 3000;
   const BLUR_GRACE_MS = 250;
+  const MAX_ADVANCE_RETRIES = 5;
+  const ADVANCE_RETRY_BASE_MS = 1000;
+  const ADVANCE_RETRY_MAX_MS = 10000;
 
   function showError(message) {
     if (!alertBox) return;
@@ -118,14 +128,80 @@ document.addEventListener('DOMContentLoaded', async () => {
     return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   }
 
+  function clearAdvanceRetryTimer() {
+    if (advanceRetryTimer) {
+      clearTimeout(advanceRetryTimer);
+      advanceRetryTimer = null;
+    }
+  }
+
   function stopTimer() {
     if (timerInterval) {
       clearInterval(timerInterval);
       timerInterval = null;
     }
+    clearAdvanceRetryTimer();
+  }
+
+  function lockActiveQuestionInputs() {
+    if (examOptionsGroup) {
+      examOptionsGroup.querySelectorAll('input[type="radio"]').forEach((input) => {
+        input.disabled = true;
+      });
+      examOptionsGroup.querySelectorAll('.exam-option-label').forEach((label) => {
+        label.classList.add('is-disabled');
+      });
+    }
+    if (nextQuestionBtn) {
+      nextQuestionBtn.disabled = true;
+    }
+  }
+
+  function scheduleAdvanceRetry(delayMs = null) {
+    if (advanceRetryTimer || examLocked || autoSubmitting || !activeAttemptId) return;
+    if (advanceRetryCount >= MAX_ADVANCE_RETRIES) {
+      pendingQuestionAdvance = false;
+      showError(
+        'Unable to synchronize with the examination server after multiple attempts. Please check your connection and refresh the page; your saved answers and server timer remain preserved.'
+      );
+      return;
+    }
+    const computedDelay =
+      delayMs !== null
+        ? delayMs
+        : Math.min(ADVANCE_RETRY_MAX_MS, ADVANCE_RETRY_BASE_MS * Math.pow(2, advanceRetryCount));
+    advanceRetryCount += 1;
+    pendingQuestionAdvance = true;
+    advanceRetryTimer = setTimeout(() => {
+      advanceRetryTimer = null;
+      advanceToNextQuestion({ autoTriggered: true });
+    }, computedDelay);
+  }
+
+  function isPerQuestionMode(attempt) {
+    return Boolean(attempt && attempt.timer_mode === 'per_question');
+  }
+
+  function isQuestionPhaseActive(attempt) {
+    return isPerQuestionMode(attempt) && attempt.current_phase === 'question';
+  }
+
+  function isReviewPhaseActive(attempt) {
+    return isPerQuestionMode(attempt) && attempt.current_phase === 'review';
   }
 
   function computeServerRemainingMs(attempt) {
+    if (isPerQuestionMode(attempt)) {
+      if (attempt && attempt.phase_expires_at && attempt.server_time) {
+        const expMs = new Date(attempt.phase_expires_at).getTime();
+        const srvMs = new Date(attempt.server_time).getTime();
+        if (!Number.isNaN(expMs) && !Number.isNaN(srvMs)) {
+          return Math.max(0, expMs - srvMs);
+        }
+      }
+      return Math.max(0, (Number(attempt && attempt.phase_remaining_seconds) || 0) * 1000);
+    }
+
     if (attempt && attempt.expires_at && attempt.server_time) {
       const expMs = new Date(attempt.expires_at).getTime();
       const srvMs = new Date(attempt.server_time).getTime();
@@ -141,26 +217,93 @@ document.addEventListener('DOMContentLoaded', async () => {
       examTimerDisplay.textContent = formatTimer(secsLeft);
     }
 
+    const questionPhase = isQuestionPhaseActive(activeAttempt);
+    const reviewPhase = isReviewPhaseActive(activeAttempt);
+
+    if (examTimerLabel) {
+      if (questionPhase) {
+        examTimerLabel.textContent = 'Question Time Left';
+      } else if (reviewPhase) {
+        examTimerLabel.textContent = 'Review Time Left';
+      } else {
+        examTimerLabel.textContent = 'Time Remaining';
+      }
+    }
+
     if (examTimerBadge) {
       examTimerBadge.classList.remove('is-warning', 'is-critical');
-      if (secsLeft < 60) {
-        examTimerBadge.classList.add('is-critical');
-      } else if (secsLeft < 300) {
-        examTimerBadge.classList.add('is-warning');
+      if (questionPhase) {
+        if (secsLeft <= 10) {
+          examTimerBadge.classList.add('is-critical');
+        } else if (secsLeft <= 20) {
+          examTimerBadge.classList.add('is-warning');
+        }
+      } else {
+        if (secsLeft < 60) {
+          examTimerBadge.classList.add('is-critical');
+        } else if (secsLeft < 300) {
+          examTimerBadge.classList.add('is-warning');
+        }
       }
     }
 
     if (examTimerStatus) {
-      if (secsLeft <= 0) {
-        examTimerStatus.textContent = 'Time expired';
-      } else if (secsLeft < 60) {
-        examTimerStatus.textContent = 'Less than 1 minute left!';
-      } else if (secsLeft < 300) {
-        examTimerStatus.textContent = 'Less than 5 minutes remaining';
+      if (questionPhase) {
+        if (secsLeft <= 0) {
+          examTimerStatus.textContent = 'Advancing to next step...';
+        } else if (secsLeft <= 10) {
+          examTimerStatus.textContent = 'Auto-advances in seconds!';
+        } else {
+          examTimerStatus.textContent = 'Per-question server timer';
+        }
+      } else if (reviewPhase) {
+        if (secsLeft <= 0) {
+          examTimerStatus.textContent = 'Review time expired';
+        } else if (secsLeft < 60) {
+          examTimerStatus.textContent = 'Less than 1 minute to submit!';
+        } else {
+          examTimerStatus.textContent = 'Review & update answers freely';
+        }
       } else {
-        examTimerStatus.textContent = 'Server-synchronized';
+        if (secsLeft <= 0) {
+          examTimerStatus.textContent = 'Time expired';
+        } else if (secsLeft < 60) {
+          examTimerStatus.textContent = 'Less than 1 minute left!';
+        } else if (secsLeft < 300) {
+          examTimerStatus.textContent = 'Less than 5 minutes remaining';
+        } else {
+          examTimerStatus.textContent = 'Server-synchronized';
+        }
       }
     }
+  }
+
+  function applyExamPhaseBanner() {
+    if (!examPhaseBanner) return;
+    if (!activeAttempt || !isPerQuestionMode(activeAttempt)) {
+      examPhaseBanner.hidden = true;
+      examPhaseBanner.className = 'exam-phase-banner';
+      return;
+    }
+
+    if (isQuestionPhaseActive(activeAttempt)) {
+      const order = Number(activeAttempt.current_question_order || 1);
+      const total = Number(activeAttempt.total_questions || (activeAttempt.question_progress || []).length || 1);
+      const perQ = Number(activeAttempt.per_question_seconds || 60);
+      const revSecs = Number(activeAttempt.review_period_seconds || 180);
+      const revText = revSecs >= 60 ? `${Math.round(revSecs / 60)} min (${revSecs}s)` : `${revSecs}s`;
+      examPhaseBanner.className = 'exam-phase-banner';
+      examPhaseBanner.textContent = `Question ${order} of ${total} (${perQ}s limit): Answer before time expires. Unanswered questions stay unanswered until the ${revText} Review Period.`;
+      examPhaseBanner.hidden = false;
+      return;
+    }
+
+    const questions = activeAttempt.questions || [];
+    const answered = questions.filter((q) => Boolean(q.selected_answer)).length;
+    const unanswered = Math.max(0, questions.length - answered);
+    examPhaseBanner.className = 'exam-phase-banner is-review';
+    examPhaseBanner.textContent = `Review Period Active — Answered: ${answered} · Unanswered: ${unanswered}. Navigate freely across all questions, edit answers, or click Submit Exam.`;
+    examPhaseBanner.hidden = false;
   }
 
   function showRestrictionNotice() {
@@ -841,6 +984,179 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
+  async function advanceToNextQuestion({ autoTriggered = false } = {}) {
+    if (!activeAttemptId || !activeAttempt || advancingQuestion || autoSubmitting || examLocked) {
+      return;
+    }
+    if (!isQuestionPhaseActive(activeAttempt)) {
+      return;
+    }
+
+    clearError();
+    clearAdvanceRetryTimer();
+    const currentOrder = Number(activeAttempt.current_question_order || 1);
+    const currentQ = (activeAttempt.questions && activeAttempt.questions[0]) || null;
+
+    if (!autoTriggered && (!currentQ || !currentQ.selected_answer)) {
+      showError('Please select an answer before proceeding early, or wait for the timer to expire.');
+      return;
+    }
+
+    advancingQuestion = true;
+    stopTimer();
+    if (autoTriggered) {
+      lockActiveQuestionInputs();
+    } else if (nextQuestionBtn) {
+      nextQuestionBtn.disabled = true;
+    }
+
+    try {
+      // Flush any unsaved or in-flight answer before requesting advancement
+      if (currentQ && (currentQ.pending_answer || currentQ.save_state === 'error')) {
+        const chosen = currentQ.pending_answer || currentQ.selected_answer;
+        if (chosen) {
+          await persistAnswer(currentQ, chosen, currentOrder);
+        }
+      }
+
+      if (autoTriggered) {
+        // Authoritative server advance on question timeout (preserves unanswered questions)
+        const syncRes = await fetch(`/api/student/attempts/${activeAttemptId}`, {
+          method: 'GET',
+          credentials: 'same-origin',
+        });
+        if (syncRes.status === 401) {
+          window.location.replace('/student-login.html');
+          return;
+        }
+        const syncData = await syncRes.json().catch(() => ({}));
+        if (syncRes.ok && syncData.attempt) {
+          if (syncData.attempt.status !== 'in_progress') {
+            pendingQuestionAdvance = false;
+            advanceRetryCount = 0;
+            showResult(syncData.attempt);
+            return;
+          }
+          const srvStillOnSameQ =
+            syncData.attempt.current_phase === 'question' &&
+            Number(syncData.attempt.current_question_order) === currentOrder;
+          if (srvStillOnSameQ) {
+            const remMs = computeServerRemainingMs(syncData.attempt);
+            if (remMs > 0 && remMs <= 2000) {
+              // Wait tiny client/server sub-second skew without extending deadline
+              advancingQuestion = false;
+              advanceRetryTimer = setTimeout(() => {
+                advanceRetryTimer = null;
+                advanceToNextQuestion({ autoTriggered: true });
+              }, Math.min(1500, remMs + 120));
+              return;
+            }
+          }
+          pendingQuestionAdvance = false;
+          advanceRetryCount = 0;
+          renderExamAttempt(syncData.attempt);
+          return;
+        }
+
+        // Permanent 4xx error: reconcile/report cleanly, never retry endlessly
+        if (syncRes.status >= 400 && syncRes.status < 500) {
+          pendingQuestionAdvance = false;
+          advanceRetryCount = 0;
+          showError(
+            syncData.message || 'Unable to synchronize question state with the server.'
+          );
+          return;
+        }
+
+        // Transient HTTP 5xx (e.g. 502/503): keep current question locked & backoff retry
+        lockActiveQuestionInputs();
+        if (examSubmitNotice) {
+          examSubmitNotice.textContent =
+            'Question time expired. Reconnecting to synchronize the next question...';
+          examSubmitNotice.hidden = false;
+        }
+        advancingQuestion = false;
+        scheduleAdvanceRetry();
+        return;
+      }
+
+      // Manual early advance after selecting an answer
+      const response = await fetch(`/api/student/attempts/${activeAttemptId}/advance`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          from_question_order: currentOrder,
+          question_id: currentQ ? currentQ.question_id : undefined,
+          selected_answer: currentQ ? currentQ.selected_answer : undefined,
+        }),
+      });
+      if (response.status === 401) {
+        window.location.replace('/student-login.html');
+        return;
+      }
+      const data = await response.json().catch(() => ({}));
+      if (response.ok && data.attempt) {
+        if (data.attempt.status !== 'in_progress') {
+          pendingQuestionAdvance = false;
+          advanceRetryCount = 0;
+          showResult(data.attempt);
+          return;
+        }
+        pendingQuestionAdvance = false;
+        advanceRetryCount = 0;
+        renderExamAttempt(data.attempt);
+        return;
+      }
+
+      if (response.status === 409) {
+        await syncAttemptTimerFromServer();
+        pendingQuestionAdvance = false;
+        advanceRetryCount = 0;
+        showError(data.message || 'Unable to advance to next question.');
+        return;
+      }
+
+      if (response.status >= 400 && response.status < 500) {
+        pendingQuestionAdvance = false;
+        advanceRetryCount = 0;
+        showError(data.message || 'Unable to advance to next question.');
+        return;
+      }
+
+      // Transient HTTP 5xx during manual advance: lock question & reconcile via backoff
+      lockActiveQuestionInputs();
+      if (examSubmitNotice) {
+        examSubmitNotice.textContent =
+          'Temporary server error while advancing. Synchronizing with server...';
+        examSubmitNotice.hidden = false;
+      }
+      advancingQuestion = false;
+      scheduleAdvanceRetry();
+    } catch {
+      lockActiveQuestionInputs();
+      if (examSubmitNotice) {
+        examSubmitNotice.textContent =
+          'Connection issue while synchronizing question. Retrying automatically...';
+        examSubmitNotice.hidden = false;
+      }
+      advancingQuestion = false;
+      scheduleAdvanceRetry();
+    } finally {
+      advancingQuestion = false;
+      if (
+        !pendingQuestionAdvance &&
+        !advanceRetryTimer &&
+        nextQuestionBtn &&
+        isQuestionPhaseActive(activeAttempt) &&
+        activeAttempt.questions &&
+        activeAttempt.questions[0]
+      ) {
+        nextQuestionBtn.disabled = !activeAttempt.questions[0].selected_answer || examLocked;
+      }
+    }
+  }
+
   async function handleTimeExpired() {
     if (!activeAttemptId || autoSubmitting) return;
     autoSubmitting = true;
@@ -901,7 +1217,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       const secsLeft = Math.floor(remainingMs / 1000);
       updateTimerDisplay(secsLeft);
       if (remainingMs <= 0) {
-        handleTimeExpired();
+        if (isQuestionPhaseActive(activeAttempt)) {
+          advanceToNextQuestion({ autoTriggered: true });
+        } else {
+          handleTimeExpired();
+        }
       }
     }
 
@@ -941,7 +1261,16 @@ document.addEventListener('DOMContentLoaded', async () => {
         return;
       }
 
-      startServerCountdown(data.attempt);
+      const prevPhase = activeAttempt ? activeAttempt.current_phase : null;
+      const prevOrder = activeAttempt ? Number(activeAttempt.current_question_order) : null;
+      const nextPhase = data.attempt.current_phase;
+      const nextOrder = Number(data.attempt.current_question_order);
+
+      if (prevPhase !== nextPhase || prevOrder !== nextOrder) {
+        renderExamAttempt(data.attempt);
+      } else {
+        startServerCountdown(data.attempt);
+      }
     } catch {
       // Keep running local monotonic countdown anchored to original server deadline
     }
@@ -1058,7 +1387,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         res.status === 409 &&
         (ansData.code === 'ATTEMPT_EXPIRED' ||
           ansData.code === 'ATTEMPT_ALREADY_SUBMITTED' ||
-          ansData.code === 'ATTEMPT_CANCELLED')
+          ansData.code === 'ATTEMPT_CANCELLED' ||
+          ansData.code === 'QUESTION_PHASE_LOCKED' ||
+          ansData.code === 'QUESTION_NOT_YET_AVAILABLE')
       ) {
         await syncAttemptTimerFromServer();
         return false;
@@ -1113,13 +1444,62 @@ document.addEventListener('DOMContentLoaded', async () => {
   function renderQuestionNavigation() {
     if (!activeAttempt || !questionNavGrid) return;
     const questions = activeAttempt.questions || [];
-    const answeredCount = questions.filter((item) => Boolean(item.selected_answer)).length;
+    questionNavGrid.replaceChildren();
 
-    if (examProgressText) {
-      examProgressText.textContent = `Answered ${answeredCount} of ${questions.length}`;
+    if (isQuestionPhaseActive(activeAttempt)) {
+      const progress = activeAttempt.question_progress || [];
+      const currentOrder = Number(activeAttempt.current_question_order || 1);
+      const answeredCount = progress.filter((p) => {
+        if (p.question_order === currentOrder && questions[0]) {
+          return Boolean(questions[0].selected_answer);
+        }
+        return Boolean(p.is_answered);
+      }).length;
+      const total = progress.length || Number(activeAttempt.total_questions || questions.length || 0);
+
+      if (examProgressText) {
+        examProgressText.textContent = `Question ${currentOrder} of ${total} · Answered ${answeredCount}`;
+      }
+
+      progress.forEach((p) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        const isCurrent = p.question_order === currentOrder;
+        const isAnswered =
+          isCurrent && questions[0] ? Boolean(questions[0].selected_answer) : Boolean(p.is_answered);
+        const isLocked = !isCurrent;
+
+        btn.className = [
+          'q-nav-btn',
+          isAnswered ? 'is-answered' : 'is-unanswered',
+          isCurrent ? 'is-current' : '',
+          p.state === 'completed' ? 'is-completed' : '',
+          p.state === 'upcoming' ? 'is-locked' : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        btn.textContent = String(p.question_order);
+        btn.disabled = isLocked;
+        btn.setAttribute(
+          'aria-label',
+          isCurrent
+            ? `Question ${p.question_order}, current, ${isAnswered ? 'answered' : 'unanswered'}`
+            : `Question ${p.question_order}, ${p.state === 'completed' ? 'completed and locked until review' : 'locked until timer advances'}`
+        );
+        btn.setAttribute('aria-current', isCurrent ? 'step' : 'false');
+        questionNavGrid.appendChild(btn);
+      });
+      return;
     }
 
-    questionNavGrid.replaceChildren();
+    const answeredCount = questions.filter((item) => Boolean(item.selected_answer)).length;
+    const unansweredCount = Math.max(0, questions.length - answeredCount);
+
+    if (examProgressText) {
+      examProgressText.textContent = isReviewPhaseActive(activeAttempt)
+        ? `Review: ${answeredCount} Answered · ${unansweredCount} Unanswered`
+        : `Answered ${answeredCount} of ${questions.length}`;
+    }
 
     questions.forEach((q, idx) => {
       const btn = document.createElement('button');
@@ -1158,6 +1538,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const questions = activeAttempt.questions || [];
     if (questions.length === 0) {
       if (examQuestionCounter) examQuestionCounter.textContent = 'No questions assigned';
+      if (examQuestionSubhint) examQuestionSubhint.hidden = true;
       if (examQuestionText) examQuestionText.textContent = 'No questions were found for this attempt.';
       examOptionsGroup.replaceChildren();
       if (prevQuestionBtn) prevQuestionBtn.disabled = true;
@@ -1166,15 +1547,42 @@ document.addEventListener('DOMContentLoaded', async () => {
       return;
     }
 
-    if (currentQuestionIndex < 0) currentQuestionIndex = 0;
-    if (currentQuestionIndex >= questions.length) currentQuestionIndex = questions.length - 1;
+    const questionPhase = isQuestionPhaseActive(activeAttempt);
+    const reviewPhase = isReviewPhaseActive(activeAttempt);
+
+    if (questionPhase) {
+      currentQuestionIndex = 0;
+    } else {
+      if (currentQuestionIndex < 0) currentQuestionIndex = 0;
+      if (currentQuestionIndex >= questions.length) currentQuestionIndex = questions.length - 1;
+    }
 
     const q = questions[currentQuestionIndex];
-    const questionNumber = currentQuestionIndex + 1;
+    const totalCount = questionPhase
+      ? Number(activeAttempt.total_questions || (activeAttempt.question_progress || []).length || 1)
+      : questions.length;
+    const questionNumber = questionPhase
+      ? Number(q.question_order || activeAttempt.current_question_order || 1)
+      : currentQuestionIndex + 1;
     const letters = ['A', 'B', 'C', 'D'];
 
     if (examQuestionCounter) {
-      examQuestionCounter.textContent = `Question ${questionNumber} of ${questions.length}`;
+      examQuestionCounter.textContent = `Question ${questionNumber} of ${totalCount}`;
+    }
+    if (examQuestionSubhint) {
+      if (questionPhase) {
+        examQuestionSubhint.textContent = q.selected_answer
+          ? `Answer saved (${q.selected_answer}). You can advance now or revise until time expires.`
+          : 'Unanswered — select an option before the timer expires.';
+        examQuestionSubhint.hidden = false;
+      } else if (reviewPhase) {
+        examQuestionSubhint.textContent = q.selected_answer
+          ? `Reviewing saved answer (${q.selected_answer}) — select another option to update.`
+          : 'Unanswered — you can complete this question during the Review Period.';
+        examQuestionSubhint.hidden = false;
+      } else {
+        examQuestionSubhint.hidden = true;
+      }
     }
     if (examQuestionMarks) {
       examQuestionMarks.textContent = `${q.marks} Mark${q.marks === 1 ? '' : 's'}`;
@@ -1209,7 +1617,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 
       radio.addEventListener('change', () => {
         if (examLocked) return;
-        // Avoid unnecessary duplicate requests if same answer is already saved or currently saving
         if (
           (q.saved_answer === optionId && !q.pending_answer && q.save_state === 'saved') ||
           (q.save_state === 'saving' && q.in_flight_answer === optionId)
@@ -1224,6 +1631,15 @@ document.addEventListener('DOMContentLoaded', async () => {
           optionNode.classList.remove('is-selected');
         });
         label.classList.add('is-selected');
+        if (questionPhase && nextQuestionBtn) {
+          nextQuestionBtn.disabled = examLocked || advancingQuestion || !q.selected_answer;
+        }
+        if (examQuestionSubhint && (questionPhase || reviewPhase)) {
+          examQuestionSubhint.textContent = questionPhase
+            ? `Selected (${optionId}). Saving answer...`
+            : `Updated selection (${optionId}). Saving...`;
+        }
+        applyExamPhaseBanner();
         renderQuestionNavigation();
         persistAnswer(q, optionId, questionNumber);
       });
@@ -1241,13 +1657,27 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     if (prevQuestionBtn) {
-      prevQuestionBtn.disabled = currentQuestionIndex === 0;
+      prevQuestionBtn.hidden = questionPhase;
+      prevQuestionBtn.disabled = questionPhase || currentQuestionIndex === 0;
     }
     if (nextQuestionBtn) {
-      nextQuestionBtn.disabled = currentQuestionIndex >= questions.length - 1;
+      nextQuestionBtn.hidden = false;
+      if (questionPhase) {
+        nextQuestionBtn.textContent =
+          questionNumber >= totalCount ? 'Finish & Start Review →' : 'Save & Next →';
+        nextQuestionBtn.disabled = examLocked || advancingQuestion || !q.selected_answer;
+      } else {
+        nextQuestionBtn.textContent = 'Next →';
+        nextQuestionBtn.disabled = currentQuestionIndex >= questions.length - 1;
+      }
+    }
+    if (submitExamBtn) {
+      submitExamBtn.hidden = questionPhase;
+      submitExamBtn.disabled = examLocked || questionPhase;
     }
 
     updateSaveStatusBanner();
+    applyExamPhaseBanner();
   }
 
   function renderExamAttempt(attempt) {
@@ -1255,6 +1685,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     examLocked = attempt.status !== 'in_progress';
     autoSubmitting = false;
     pendingAutoSubmit = false;
+    advancingQuestion = false;
+    pendingQuestionAdvance = false;
+    advanceRetryCount = 0;
     activeAttempt = {
       ...attempt,
       questions: (attempt.questions || []).map((q) => ({
@@ -1395,7 +1828,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (introTitle) introTitle.textContent = quiz.title;
     if (introDesc) introDesc.textContent = quiz.description || 'Complete all assigned questions before the timer expires.';
     if (introTotalQuestions) introTotalQuestions.textContent = String(quiz.total_questions);
-    if (introDuration) introDuration.textContent = `${quiz.duration_minutes} mins`;
+    if (introDuration) {
+      if (quiz.timer_mode === 'per_question') {
+        const revSec = Number(quiz.review_period_seconds || 180);
+        const revFmt = revSec >= 60 ? `${Math.round(revSec / 60)} min` : `${revSec}s`;
+        introDuration.textContent = `${quiz.per_question_seconds || 60}s / Q + ${revFmt} review`;
+      } else {
+        introDuration.textContent = `${quiz.duration_minutes} mins`;
+      }
+    }
     if (introTotalMarks) introTotalMarks.textContent = String(quiz.total_marks);
     if (introMaxAttempts) {
       introMaxAttempts.textContent = `${quiz.max_attempts || 1} (${quiz.completed_attempts || 0} used)`;
@@ -1441,6 +1882,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   if (prevQuestionBtn) {
     prevQuestionBtn.addEventListener('click', () => {
+      if (isQuestionPhaseActive(activeAttempt)) return;
       if (currentQuestionIndex > 0) {
         currentQuestionIndex -= 1;
         renderCurrentQuestion();
@@ -1451,6 +1893,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   if (nextQuestionBtn) {
     nextQuestionBtn.addEventListener('click', () => {
+      if (isQuestionPhaseActive(activeAttempt)) {
+        advanceToNextQuestion({ autoTriggered: false });
+        return;
+      }
       const total = activeAttempt && activeAttempt.questions ? activeAttempt.questions.length : 0;
       if (currentQuestionIndex < total - 1) {
         currentQuestionIndex += 1;
@@ -1495,11 +1941,16 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   if (typeof window.addEventListener === 'function') {
     window.addEventListener('online', async () => {
+      clearAdvanceRetryTimer();
+      advanceRetryCount = 0;
       await syncAttemptTimerFromServer();
       if (!examLocked) {
         await retryUnsavedAnswers();
       }
     });
+
+    window.addEventListener('pagehide', stopTimer);
+    window.addEventListener('beforeunload', stopTimer);
   }
 
   const profileOk = await loadStudentProfile();

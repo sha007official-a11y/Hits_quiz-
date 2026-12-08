@@ -7,6 +7,7 @@ const {
   updateDraftQuiz,
   updateQuizStatus,
   deleteDraftQuiz,
+  deleteQuizPermanently,
 } = require('../services/adminQuizService');
 const {
   listAdminResults,
@@ -83,10 +84,11 @@ router.patch('/:id/status', async (req, res, next) => {
 
 router.delete('/:id', async (req, res, next) => {
   try {
-    const result = await deleteDraftQuiz(req.params.id);
+    const confirmTitle = req.body ? req.body.confirm_title : undefined;
+    const result = await deleteQuizPermanently(req.params.id, { confirmTitle });
     return res.status(200).json({
       status: 'ok',
-      message: `Draft quiz "${result.title}" deleted.`,
+      message: `Quiz "${result.title}" permanently deleted (${result.deleted_attempts} attempt(s) and ${result.deleted_results} result(s) removed; Question Bank and student records preserved).`,
       ...result,
     });
   } catch (err) {

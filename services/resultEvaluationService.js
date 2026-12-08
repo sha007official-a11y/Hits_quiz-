@@ -524,7 +524,13 @@ function formatSummaryForAdmin(row) {
   };
 }
 
+async function reconcileExpiredBeforeAdminRead(quizId = null, existingClient = null) {
+  const { finalizeAllExpiredAttemptsTx } = require('./examTimerService');
+  return finalizeAllExpiredAttemptsTx(existingClient, quizId);
+}
+
 async function getAdminResultsOverview() {
+  await reconcileExpiredBeforeAdminRead();
   await backfillMissingResultsTx();
   const row = await queryOne(
     `SELECT
@@ -550,12 +556,19 @@ async function getAdminResultsOverview() {
 }
 
 async function listAdminResults(filterOrQuizId = null) {
-  await backfillMissingResultsTx();
-
   const opts =
     filterOrQuizId && typeof filterOrQuizId === 'object'
       ? filterOrQuizId
       : { quizId: filterOrQuizId };
+
+  const filterQuizId =
+    opts.quizId !== null && opts.quizId !== undefined && opts.quizId !== ''
+      ? Number.parseInt(opts.quizId, 10)
+      : null;
+  await reconcileExpiredBeforeAdminRead(
+    Number.isInteger(filterQuizId) && filterQuizId > 0 ? filterQuizId : null
+  );
+  await backfillMissingResultsTx();
 
   const conditions = [];
   const params = [];
@@ -637,11 +650,13 @@ async function listAdminResults(filterOrQuizId = null) {
 }
 
 async function getAdminResultDetails(attemptId) {
-  await backfillMissingResultsTx();
   const id = Number.parseInt(attemptId, 10);
   if (!Number.isInteger(id) || id < 1) {
     throw createResultError('Invalid attempt ID.', 400);
   }
+  const { reconcileAttemptLifecycleTx } = require('./examTimerService');
+  await reconcileAttemptLifecycleTx(id);
+  await backfillMissingResultsTx();
 
   const attempt = await queryOne(
     'SELECT id, status FROM exam_attempts WHERE id = $1',
@@ -708,18 +723,7 @@ async function setQuizResultsReleasedTx(quizId, releasedFlag) {
     }
 
     if (releasedFlag) {
-      const nowMs = Date.now();
-      const nowIso = new Date(nowMs).toISOString();
-      const activeRows = await queryAll(
-        "SELECT id, expires_at FROM exam_attempts WHERE quiz_id = $1 AND status = 'in_progress' FOR UPDATE",
-        [id],
-        client
-      );
-      for (const row of activeRows) {
-        if (row.expires_at && nowMs >= new Date(row.expires_at).getTime()) {
-          await evaluateAndFinalizeAttemptTx(row.id, 'auto_submitted', nowIso, client);
-        }
-      }
+      await reconcileExpiredBeforeAdminRead(id, client);
       await backfillMissingResultsTx(client);
 
       const evalCountRow = await queryOne(
@@ -821,6 +825,141 @@ async function exportAdminResultsCsv({ quizId = null, status = '', search = '' }
   };
 }
 
+async function deleteAttemptsByIdsTx(client, quizId, attemptRows) {
+  const attemptIds = attemptRows.map((r) => r.id);
+  const distinctStudentIds = [...new Set(attemptRows.map((r) => r.student_id))];
+
+  const resCountRow = await queryOne(
+    'SELECT COUNT(*)::int AS cnt FROM exam_results WHERE attempt_id = ANY($1::int[])',
+    [attemptIds],
+    client
+  );
+  const deletedResultsCount = Number(resCountRow ? resCountRow.cnt : 0);
+
+  await client.query('DELETE FROM question_evaluations WHERE attempt_id = ANY($1::int[])', [attemptIds]);
+  await client.query('DELETE FROM exam_results WHERE attempt_id = ANY($1::int[])', [attemptIds]);
+  await client.query('DELETE FROM exam_violations WHERE attempt_id = ANY($1::int[])', [attemptIds]);
+  await client.query('DELETE FROM student_answers WHERE attempt_id = ANY($1::int[])', [attemptIds]);
+  await client.query('DELETE FROM exam_attempt_questions WHERE attempt_id = ANY($1::int[])', [attemptIds]);
+  await client.query('DELETE FROM exam_attempts WHERE id = ANY($1::int[])', [attemptIds]);
+
+  const remainingResultsRow = await queryOne(
+    'SELECT COUNT(*)::int AS cnt FROM exam_results WHERE quiz_id = $1',
+    [quizId],
+    client
+  );
+  if (Number(remainingResultsRow ? remainingResultsRow.cnt : 0) === 0) {
+    await client.query('UPDATE quizzes SET results_released = 0 WHERE id = $1', [quizId]);
+  }
+
+  return {
+    deletedAttempts: attemptIds.length,
+    deletedResults: deletedResultsCount,
+    deletedStudents: distinctStudentIds.length,
+  };
+}
+
+async function deleteAllResultsForQuiz(quizId) {
+  const id = Number.parseInt(quizId, 10);
+  if (!Number.isInteger(id) || id < 1) {
+    throw createResultError('Invalid quiz ID.', 400);
+  }
+
+  return withTransaction(async (client) => {
+    const quiz = await queryOne(
+      'SELECT id, title FROM quizzes WHERE id = $1 FOR UPDATE',
+      [id],
+      client
+    );
+    if (!quiz) {
+      throw createResultError('Quiz not found.', 404);
+    }
+
+    await reconcileExpiredBeforeAdminRead(id, client);
+
+    const attemptRows = await queryAll(
+      'SELECT id, student_id FROM exam_attempts WHERE quiz_id = $1 FOR UPDATE',
+      [id],
+      client
+    );
+    if (attemptRows.length === 0) {
+      throw createResultError(
+        `No results or attempt records exist for "${quiz.title}".`,
+        400,
+        'NO_RESULTS_TO_DELETE'
+      );
+    }
+
+    const counts = await deleteAttemptsByIdsTx(client, id, attemptRows);
+    return {
+      quiz_id: id,
+      quiz_title: quiz.title,
+      deleted_attempts: counts.deletedAttempts,
+      deleted_results: counts.deletedResults,
+      deleted_students: counts.deletedStudents,
+    };
+  });
+}
+
+async function deleteSelectedResultsForQuiz(quizId, studentIds) {
+  const id = Number.parseInt(quizId, 10);
+  if (!Number.isInteger(id) || id < 1) {
+    throw createResultError('Invalid quiz ID.', 400);
+  }
+
+  if (!Array.isArray(studentIds) || studentIds.length === 0) {
+    throw createResultError('Select at least one student to delete results.', 400);
+  }
+
+  const parsedIds = studentIds.map((raw) => Number.parseInt(raw, 10));
+  if (parsedIds.some((sid) => !Number.isInteger(sid) || sid < 1)) {
+    throw createResultError('All selected student IDs must be valid positive integers.', 400);
+  }
+  const uniqueStudentIds = [...new Set(parsedIds)];
+
+  return withTransaction(async (client) => {
+    const quiz = await queryOne(
+      'SELECT id, title FROM quizzes WHERE id = $1 FOR UPDATE',
+      [id],
+      client
+    );
+    if (!quiz) {
+      throw createResultError('Quiz not found.', 404);
+    }
+
+    await reconcileExpiredBeforeAdminRead(id, client);
+
+    const attemptRows = await queryAll(
+      `SELECT id, student_id
+       FROM exam_attempts
+       WHERE quiz_id = $1 AND student_id = ANY($2::int[])
+       FOR UPDATE`,
+      [id, uniqueStudentIds],
+      client
+    );
+
+    const foundStudents = new Set(attemptRows.map((r) => r.student_id));
+    const missingIds = uniqueStudentIds.filter((sid) => !foundStudents.has(sid));
+    if (missingIds.length > 0) {
+      throw createResultError(
+        `Validation failed: student ID(s) ${missingIds.join(', ')} do not have results or attempts for "${quiz.title}".`,
+        400,
+        'INVALID_SELECTED_STUDENTS'
+      );
+    }
+
+    const counts = await deleteAttemptsByIdsTx(client, id, attemptRows);
+    return {
+      quiz_id: id,
+      quiz_title: quiz.title,
+      student_ids: uniqueStudentIds,
+      deleted_attempts: counts.deletedAttempts,
+      deleted_results: counts.deletedResults,
+      deleted_students: counts.deletedStudents,
+    };
+  });
+}
+
 module.exports = {
   evaluateAndFinalizeAttemptTx,
   backfillMissingResultsTx,
@@ -831,4 +970,6 @@ module.exports = {
   getAdminResultDetails,
   setQuizResultsReleasedTx,
   exportAdminResultsCsv,
+  deleteAllResultsForQuiz,
+  deleteSelectedResultsForQuiz,
 };

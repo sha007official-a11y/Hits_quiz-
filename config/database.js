@@ -226,6 +226,24 @@ const EXPECTED_SCHEMA_TABLES = [
   'login_rate_limits',
 ];
 
+const EXPECTED_MIGRATION_COLUMNS = [
+  ['quizzes', 'timer_mode'],
+  ['quizzes', 'per_question_seconds'],
+  ['quizzes', 'review_period_seconds'],
+  ['exam_attempts', 'timer_mode'],
+  ['exam_attempts', 'per_question_seconds'],
+  ['exam_attempts', 'review_period_seconds'],
+  ['exam_attempts', 'current_phase'],
+  ['exam_attempts', 'current_question_order'],
+  ['exam_attempts', 'phase_started_at'],
+  ['exam_attempts', 'phase_expires_at'],
+  ['exam_attempts', 'review_started_at'],
+  ['exam_attempts', 'review_expires_at'],
+  ['exam_attempt_questions', 'started_at'],
+  ['exam_attempt_questions', 'expires_at'],
+  ['exam_attempt_questions', 'completed_at'],
+];
+
 async function initializeDatabase() {
   if (initializePromise) {
     return initializePromise;
@@ -240,7 +258,17 @@ async function initializeDatabase() {
       [EXPECTED_SCHEMA_TABLES]
     );
     if (existingRes && existingRes.cnt === EXPECTED_SCHEMA_TABLES.length) {
-      return;
+      const migrationPairs = EXPECTED_MIGRATION_COLUMNS.map(([t, c]) => `${t}.${c}`);
+      const colsRes = await queryOne(
+        `SELECT COUNT(*)::int AS cnt
+         FROM information_schema.columns
+         WHERE table_schema = current_schema()
+           AND (table_name || '.' || column_name) = ANY($1::text[])`,
+        [migrationPairs]
+      );
+      if (colsRes && colsRes.cnt === migrationPairs.length) {
+        return;
+      }
     }
 
     await withTransaction(async (client) => {
@@ -300,6 +328,9 @@ async function initializeDatabase() {
           title TEXT NOT NULL,
           description TEXT NOT NULL DEFAULT '',
           duration_minutes INTEGER NOT NULL CHECK (duration_minutes > 0),
+          timer_mode TEXT NOT NULL DEFAULT 'overall' CHECK (timer_mode IN ('overall', 'per_question')),
+          per_question_seconds INTEGER NOT NULL DEFAULT 60 CHECK (per_question_seconds > 0),
+          review_period_seconds INTEGER NOT NULL DEFAULT 180 CHECK (review_period_seconds > 0),
           total_questions INTEGER NOT NULL DEFAULT 0 CHECK (total_questions >= 0),
           marks_per_question INTEGER CHECK (marks_per_question IS NULL OR marks_per_question >= 1),
           total_marks INTEGER NOT NULL DEFAULT 0 CHECK (total_marks >= 0),
@@ -359,7 +390,16 @@ async function initializeDatabase() {
           submitted_at TIMESTAMPTZ,
           score DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK (score >= 0),
           status TEXT NOT NULL DEFAULT 'in_progress' CHECK (status IN ('in_progress', 'submitted', 'auto_submitted', 'cancelled')),
-          violation_count INTEGER NOT NULL DEFAULT 0 CHECK (violation_count >= 0)
+          violation_count INTEGER NOT NULL DEFAULT 0 CHECK (violation_count >= 0),
+          timer_mode TEXT NOT NULL DEFAULT 'overall' CHECK (timer_mode IN ('overall', 'per_question')),
+          per_question_seconds INTEGER NOT NULL DEFAULT 60 CHECK (per_question_seconds > 0),
+          review_period_seconds INTEGER NOT NULL DEFAULT 180 CHECK (review_period_seconds > 0),
+          current_phase TEXT NOT NULL DEFAULT 'overall' CHECK (current_phase IN ('overall', 'question', 'review')),
+          current_question_order INTEGER NOT NULL DEFAULT 1 CHECK (current_question_order >= 1),
+          phase_started_at TIMESTAMPTZ,
+          phase_expires_at TIMESTAMPTZ,
+          review_started_at TIMESTAMPTZ,
+          review_expires_at TIMESTAMPTZ
         );
 
         CREATE TABLE IF NOT EXISTS student_answers (
@@ -377,6 +417,9 @@ async function initializeDatabase() {
           question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
           question_order INTEGER NOT NULL CHECK (question_order >= 1),
           option_order TEXT NOT NULL,
+          started_at TIMESTAMPTZ,
+          expires_at TIMESTAMPTZ,
+          completed_at TIMESTAMPTZ,
           UNIQUE (attempt_id, question_id),
           UNIQUE (attempt_id, question_order)
         );
@@ -439,6 +482,25 @@ async function initializeDatabase() {
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
 
+        ALTER TABLE quizzes ADD COLUMN IF NOT EXISTS timer_mode TEXT NOT NULL DEFAULT 'overall' CHECK (timer_mode IN ('overall', 'per_question'));
+        ALTER TABLE quizzes ADD COLUMN IF NOT EXISTS per_question_seconds INTEGER NOT NULL DEFAULT 60 CHECK (per_question_seconds > 0);
+        ALTER TABLE quizzes ADD COLUMN IF NOT EXISTS review_period_seconds INTEGER NOT NULL DEFAULT 180 CHECK (review_period_seconds > 0);
+
+        ALTER TABLE exam_attempts ADD COLUMN IF NOT EXISTS timer_mode TEXT NOT NULL DEFAULT 'overall' CHECK (timer_mode IN ('overall', 'per_question'));
+        ALTER TABLE exam_attempts ADD COLUMN IF NOT EXISTS per_question_seconds INTEGER NOT NULL DEFAULT 60 CHECK (per_question_seconds > 0);
+        ALTER TABLE exam_attempts ADD COLUMN IF NOT EXISTS review_period_seconds INTEGER NOT NULL DEFAULT 180 CHECK (review_period_seconds > 0);
+        ALTER TABLE exam_attempts ADD COLUMN IF NOT EXISTS current_phase TEXT NOT NULL DEFAULT 'overall' CHECK (current_phase IN ('overall', 'question', 'review'));
+        ALTER TABLE exam_attempts ADD COLUMN IF NOT EXISTS current_question_order INTEGER NOT NULL DEFAULT 1 CHECK (current_question_order >= 1);
+        ALTER TABLE exam_attempts ADD COLUMN IF NOT EXISTS phase_started_at TIMESTAMPTZ;
+        ALTER TABLE exam_attempts ADD COLUMN IF NOT EXISTS phase_expires_at TIMESTAMPTZ;
+        ALTER TABLE exam_attempts ADD COLUMN IF NOT EXISTS review_started_at TIMESTAMPTZ;
+        ALTER TABLE exam_attempts ADD COLUMN IF NOT EXISTS review_expires_at TIMESTAMPTZ;
+
+        ALTER TABLE exam_attempt_questions ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ;
+        ALTER TABLE exam_attempt_questions ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+        ALTER TABLE exam_attempt_questions ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ;
+
+        CREATE INDEX IF NOT EXISTS idx_exam_attempts_in_progress_expires ON exam_attempts(expires_at) WHERE status = 'in_progress';
         CREATE INDEX IF NOT EXISTS "IDX_session_expire" ON "session" ("expire");
         CREATE INDEX IF NOT EXISTS idx_quizzes_status ON quizzes(status);
         CREATE INDEX IF NOT EXISTS idx_questions_quiz_id ON questions(quiz_id);

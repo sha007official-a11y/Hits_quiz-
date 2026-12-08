@@ -177,6 +177,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   const quizDeselectAllPoolQuestionsBtn = document.getElementById('quizDeselectAllPoolQuestionsBtn');
   const quizPoolHint = document.getElementById('quizPoolHint');
   const quizTotalQuestionsInput = document.getElementById('quizTotalQuestions');
+  const quizTimerModeSelect = document.getElementById('quizTimerMode');
+  const perQuestionTimerGroup = document.getElementById('perQuestionTimerGroup');
+  const overallTimerGroup = document.getElementById('overallTimerGroup');
+  const quizPerQuestionSecondsInput = document.getElementById('quizPerQuestionSeconds');
+  const quizReviewPeriodSecondsInput = document.getElementById('quizReviewPeriodSeconds');
+  const quizTimerCalculatedSummary = document.getElementById('quizTimerCalculatedSummary');
   const quizDurationInput = document.getElementById('quizDuration');
   const quizMarksPerQuestionInput = document.getElementById('quizMarksPerQuestion');
   const quizUseBankMarksCheckbox = document.getElementById('quizUseBankMarks');
@@ -197,6 +203,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   const manageQuizzesTableBody = document.getElementById('manageQuizzesTableBody');
   const deleteQuizConfirmBox = document.getElementById('deleteQuizConfirmBox');
   const deleteQuizConfirmText = document.getElementById('deleteQuizConfirmText');
+  const deleteQuizImpactSummary = document.getElementById('deleteQuizImpactSummary');
+  const deleteQuizActiveWarning = document.getElementById('deleteQuizActiveWarning');
+  const deleteQuizConfirmInput = document.getElementById('deleteQuizConfirmInput');
   const confirmDeleteQuizBtn = document.getElementById('confirmDeleteQuizBtn');
   const cancelDeleteQuizBtn = document.getElementById('cancelDeleteQuizBtn');
   const quizDetailsPanel = document.getElementById('quizDetailsPanel');
@@ -224,6 +233,16 @@ document.addEventListener('DOMContentLoaded', async () => {
   const clearResultsFilterBtn = document.getElementById('clearResultsFilterBtn');
   const refreshResultsBtn = document.getElementById('refreshResultsBtn');
   const exportResultsCsvBtn = document.getElementById('exportResultsCsvBtn');
+  const selectAllResultsCheckbox = document.getElementById('selectAllResultsCheckbox');
+  const selectedResultsCountLabel = document.getElementById('selectedResultsCountLabel');
+  const resultsDeleteScopeHint = document.getElementById('resultsDeleteScopeHint');
+  const deleteSelectedResultsBtn = document.getElementById('deleteSelectedResultsBtn');
+  const deleteAllQuizResultsBtn = document.getElementById('deleteAllQuizResultsBtn');
+  const deleteResultsConfirmBox = document.getElementById('deleteResultsConfirmBox');
+  const deleteResultsConfirmText = document.getElementById('deleteResultsConfirmText');
+  const deleteResultsImpactWarning = document.getElementById('deleteResultsImpactWarning');
+  const confirmDeleteResultsBtn = document.getElementById('confirmDeleteResultsBtn');
+  const cancelDeleteResultsBtn = document.getElementById('cancelDeleteResultsBtn');
   const selectedQuizResultsLabel = document.getElementById('selectedQuizResultsLabel');
   const adminResultsLoading = document.getElementById('adminResultsLoading');
   const adminResultsTableBody = document.getElementById('adminResultsTableBody');
@@ -267,6 +286,14 @@ document.addEventListener('DOMContentLoaded', async () => {
   const selectedQuizManualQuestionIds = new Set();
   let editingQuizId = null;
   let pendingDeleteQuizId = null;
+  let pendingDeleteQuizTitle = '';
+  let pendingDeleteQuizHasActive = false;
+  let isDeletingQuiz = false;
+  let cachedAdminQuizzes = [];
+  let cachedAdminResults = [];
+  const selectedResultStudentIds = new Set();
+  let pendingResultsDeleteAction = null;
+  let isDeletingResults = false;
 
   function redirectToLogin() {
     window.location.replace('/admin-login.html');
@@ -308,6 +335,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       } else if (focusTarget === 'upload' && selectCsvBtn) {
         selectCsvBtn.focus();
       }
+    } else if (resolvedView === 'manage-quizzes') {
+      loadAdminQuizzes();
     } else if (resolvedView === 'results') {
       loadAdminQuizzes();
       loadAdminResults();
@@ -2018,6 +2047,50 @@ document.addEventListener('DOMContentLoaded', async () => {
     quizTotalMarksInput.value = String(Math.max(count, Math.round(avg * count)));
   }
 
+  function formatQuizTimingSummary(quiz) {
+    if (quiz && quiz.timer_mode === 'per_question') {
+      return `${quiz.per_question_seconds || 60}s/Q + ${quiz.review_period_seconds || 180}s review`;
+    }
+    return `${quiz ? quiz.duration_minutes : 15} mins (overall)`;
+  }
+
+  function updateCalculatedQuizTimerSummary() {
+    if (!quizTimerCalculatedSummary) return;
+    const mode = quizTimerModeSelect ? quizTimerModeSelect.value : 'per_question';
+    if (mode === 'overall') {
+      const mins = Number.parseInt(quizDurationInput ? quizDurationInput.value : '15', 10) || 15;
+      quizTimerCalculatedSummary.textContent = `Legacy single countdown: ${mins} minute(s) total`;
+      return;
+    }
+    const qs = Number.parseInt(quizTotalQuestionsInput ? quizTotalQuestionsInput.value : '10', 10) || 1;
+    const perQ = Number.parseInt(quizPerQuestionSecondsInput ? quizPerQuestionSecondsInput.value : '60', 10) || 60;
+    const rev = Number.parseInt(quizReviewPeriodSecondsInput ? quizReviewPeriodSecondsInput.value : '180', 10) || 180;
+    const totalSecs = qs * perQ + rev;
+    const totalMins = Math.floor(totalSecs / 60);
+    const remSecs = totalSecs % 60;
+    quizTimerCalculatedSummary.textContent = `${qs} Q × ${perQ}s + ${rev}s review (max ${totalMins}m ${remSecs}s total)`;
+  }
+
+  function syncQuizTimerModeUI() {
+    const mode = quizTimerModeSelect ? quizTimerModeSelect.value : 'per_question';
+    const isPerQuestion = mode === 'per_question';
+    if (perQuestionTimerGroup) perQuestionTimerGroup.hidden = !isPerQuestion;
+    if (overallTimerGroup) overallTimerGroup.hidden = isPerQuestion;
+    if (quizPerQuestionSecondsInput) {
+      quizPerQuestionSecondsInput.required = isPerQuestion;
+      quizPerQuestionSecondsInput.disabled = !isPerQuestion;
+    }
+    if (quizReviewPeriodSecondsInput) {
+      quizReviewPeriodSecondsInput.required = isPerQuestion;
+      quizReviewPeriodSecondsInput.disabled = !isPerQuestion;
+    }
+    if (quizDurationInput) {
+      quizDurationInput.required = !isPerQuestion;
+      quizDurationInput.disabled = isPerQuestion;
+    }
+    updateCalculatedQuizTimerSummary();
+  }
+
   function resetQuizFormMode() {
     editingQuizId = null;
     if (createQuizHeading) createQuizHeading.textContent = 'Create Quiz';
@@ -2026,7 +2099,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (quizPreviewPanel) quizPreviewPanel.hidden = true;
     if (createQuizForm) createQuizForm.reset();
     if (quizTotalQuestionsInput) quizTotalQuestionsInput.value = '10';
+    if (quizTimerModeSelect) quizTimerModeSelect.value = 'per_question';
+    if (quizPerQuestionSecondsInput) quizPerQuestionSecondsInput.value = '60';
+    if (quizReviewPeriodSecondsInput) quizReviewPeriodSecondsInput.value = '180';
     if (quizDurationInput) quizDurationInput.value = '15';
+    syncQuizTimerModeUI();
     if (quizMarksPerQuestionInput) {
       quizMarksPerQuestionInput.value = '1';
       quizMarksPerQuestionInput.disabled = false;
@@ -2092,7 +2169,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (detailQuizTitle) detailQuizTitle.textContent = q.title;
     if (detailQuizDescription) detailQuizDescription.textContent = q.description || 'No description provided.';
     if (detailQuizQuestions) detailQuizQuestions.textContent = `${q.total_questions} per student`;
-    if (detailQuizDuration) detailQuizDuration.textContent = `${q.duration_minutes} mins`;
+    if (detailQuizDuration) detailQuizDuration.textContent = formatQuizTimingSummary(q);
     if (detailQuizMarks) {
       detailQuizMarks.textContent = q.marks_per_question
         ? `${q.total_marks} (${q.marks_per_question}/question)`
@@ -2138,7 +2215,17 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('quizTitle').value = quiz.title || '';
     document.getElementById('quizDescription').value = quiz.description || '';
     if (quizTotalQuestionsInput) quizTotalQuestionsInput.value = String(quiz.total_questions);
-    if (quizDurationInput) quizDurationInput.value = String(quiz.duration_minutes);
+    if (quizTimerModeSelect) {
+      quizTimerModeSelect.value = quiz.timer_mode === 'overall' ? 'overall' : 'per_question';
+    }
+    if (quizPerQuestionSecondsInput) {
+      quizPerQuestionSecondsInput.value = String(quiz.per_question_seconds || 60);
+    }
+    if (quizReviewPeriodSecondsInput) {
+      quizReviewPeriodSecondsInput.value = String(quiz.review_period_seconds || 180);
+    }
+    if (quizDurationInput) quizDurationInput.value = String(quiz.duration_minutes || 15);
+    syncQuizTimerModeUI();
     if (quizMaxAttemptsInput) quizMaxAttemptsInput.value = String(quiz.max_attempts || 1);
     document.getElementById('quizInitialStatus').value = quiz.status;
 
@@ -2202,9 +2289,11 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     const data = await response.json();
     const quizzes = data.quizzes || [];
+    cachedAdminQuizzes = quizzes;
 
     renderQuizReleaseControls(quizzes);
     populateResultsQuizFilter(quizzes);
+    updateResultsBulkControls();
 
     manageQuizzesTableBody.replaceChildren();
     if (quizzes.length === 0) {
@@ -2228,7 +2317,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       tdPerStudent.textContent = `${quiz.total_questions} / ${quiz.pool_count}`;
 
       const tdDur = document.createElement('td');
-      tdDur.textContent = `${quiz.duration_minutes} mins`;
+      tdDur.textContent = formatQuizTimingSummary(quiz);
 
       const tdMarks = document.createElement('td');
       tdMarks.textContent = String(quiz.total_marks);
@@ -2276,21 +2365,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         pubBtn.textContent = 'Publish';
         pubBtn.addEventListener('click', () => updateQuizStatusHandler(quiz.id, 'published'));
         btnWrap.appendChild(pubBtn);
-
-        if ((quiz.attempt_count || 0) === 0) {
-          const delBtn = document.createElement('button');
-          delBtn.type = 'button';
-          delBtn.className = 'btn btn-outline btn-sm';
-          delBtn.textContent = 'Delete';
-          delBtn.addEventListener('click', () => {
-            pendingDeleteQuizId = quiz.id;
-            if (deleteQuizConfirmText) {
-              deleteQuizConfirmText.textContent = `Are you sure you want to delete draft quiz "${quiz.title}"? This will not delete questions from the Question Bank.`;
-            }
-            if (deleteQuizConfirmBox) deleteQuizConfirmBox.hidden = false;
-          });
-          btnWrap.appendChild(delBtn);
-        }
       } else if (quiz.status === 'published') {
         const unpubBtn = document.createElement('button');
         unpubBtn.type = 'button';
@@ -2313,6 +2387,13 @@ document.addEventListener('DOMContentLoaded', async () => {
         pubBtn.addEventListener('click', () => updateQuizStatusHandler(quiz.id, 'published'));
         btnWrap.appendChild(pubBtn);
       }
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn btn-danger btn-sm';
+      delBtn.textContent = 'Delete Quiz';
+      delBtn.addEventListener('click', () => openDeleteQuizConfirm(quiz));
+      btnWrap.appendChild(delBtn);
 
       tdActions.appendChild(btnWrap);
       tr.append(tdTitle, tdPerStudent, tdDur, tdMarks, tdAttempts, tdStatus, tdCreated, tdActions);
@@ -2942,7 +3023,23 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   if (quizTotalQuestionsInput) {
-    quizTotalQuestionsInput.addEventListener('input', updateCalculatedQuizTotalMarks);
+    quizTotalQuestionsInput.addEventListener('input', () => {
+      updateCalculatedQuizTotalMarks();
+      updateCalculatedQuizTimerSummary();
+    });
+  }
+  if (quizTimerModeSelect) {
+    syncQuizTimerModeUI();
+    quizTimerModeSelect.addEventListener('change', syncQuizTimerModeUI);
+  }
+  if (quizPerQuestionSecondsInput) {
+    quizPerQuestionSecondsInput.addEventListener('input', updateCalculatedQuizTimerSummary);
+  }
+  if (quizReviewPeriodSecondsInput) {
+    quizReviewPeriodSecondsInput.addEventListener('input', updateCalculatedQuizTimerSummary);
+  }
+  if (quizDurationInput) {
+    quizDurationInput.addEventListener('input', updateCalculatedQuizTimerSummary);
   }
   if (quizMarksPerQuestionInput) {
     quizMarksPerQuestionInput.addEventListener('input', updateCalculatedQuizTotalMarks);
@@ -2956,6 +3053,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       const mins = btn.getAttribute('data-duration');
       if (quizDurationInput && mins) {
         quizDurationInput.value = mins;
+        updateCalculatedQuizTimerSummary();
       }
     });
   });
@@ -2983,18 +3081,28 @@ document.addEventListener('DOMContentLoaded', async () => {
       quizTotalMarksInput ? quizTotalMarksInput.value : '',
       10
     );
+    const timerMode = quizTimerModeSelect ? quizTimerModeSelect.value : 'per_question';
+    const perQuestionSeconds = Number.parseInt(
+      quizPerQuestionSecondsInput ? quizPerQuestionSecondsInput.value : '60',
+      10
+    );
+    const reviewPeriodSeconds = Number.parseInt(
+      quizReviewPeriodSecondsInput ? quizReviewPeriodSecondsInput.value : '180',
+      10
+    );
+    const overallDurationMinutes = Number.parseInt(
+      quizDurationInput ? quizDurationInput.value : '15',
+      10
+    );
 
-    return {
+    const basePayload = {
       title: document.getElementById('quizTitle').value.trim(),
       description: document.getElementById('quizDescription').value.trim(),
       total_questions: Number.parseInt(
         quizTotalQuestionsInput ? quizTotalQuestionsInput.value : '0',
         10
       ),
-      duration_minutes: Number.parseInt(
-        quizDurationInput ? quizDurationInput.value : '0',
-        10
-      ),
+      timer_mode: timerMode,
       marks_per_question: marksPerQuestion,
       total_marks: Number.isInteger(totalMarks) && totalMarks > 0 ? totalMarks : undefined,
       max_attempts: Number.parseInt(
@@ -3007,6 +3115,15 @@ document.addEventListener('DOMContentLoaded', async () => {
       question_set_ids: setIds,
       question_ids: selectedIds,
     };
+
+    if (timerMode === 'overall') {
+      basePayload.duration_minutes = overallDurationMinutes;
+    } else {
+      basePayload.per_question_seconds = perQuestionSeconds;
+      basePayload.review_period_seconds = reviewPeriodSeconds;
+    }
+
+    return basePayload;
   }
 
   function validateQuizClientPayload(payload) {
@@ -3023,8 +3140,27 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (payload.total_questions > poolCount) {
       return `Questions per student (${payload.total_questions}) cannot exceed available approved questions (${poolCount}).`;
     }
-    if (!Number.isInteger(payload.duration_minutes) || payload.duration_minutes < 1) {
-      return 'Quiz duration must be at least 1 minute.';
+    if (payload.timer_mode === 'per_question') {
+      if (
+        !Number.isInteger(payload.per_question_seconds) ||
+        payload.per_question_seconds < 10 ||
+        payload.per_question_seconds > 600
+      ) {
+        return 'Time per question must be between 10 and 600 seconds.';
+      }
+      if (
+        !Number.isInteger(payload.review_period_seconds) ||
+        payload.review_period_seconds < 10 ||
+        payload.review_period_seconds > 1800
+      ) {
+        return 'Review period must be between 10 and 1800 seconds.';
+      }
+    } else if (
+      !Number.isInteger(payload.duration_minutes) ||
+      payload.duration_minutes < 1 ||
+      payload.duration_minutes > 600
+    ) {
+      return 'Quiz duration must be between 1 and 600 minutes.';
     }
     if (!Number.isInteger(payload.max_attempts) || payload.max_attempts < 1) {
       return 'Maximum attempts per student must be at least 1.';
@@ -3047,7 +3183,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       const poolCount = getSelectedQuizPoolRows().length;
       if (previewQuizTitle) previewQuizTitle.textContent = payload.title;
       if (previewQuizQuestions) previewQuizQuestions.textContent = `${payload.total_questions} questions`;
-      if (previewQuizDuration) previewQuizDuration.textContent = `${payload.duration_minutes} minutes`;
+      if (previewQuizDuration) previewQuizDuration.textContent = formatQuizTimingSummary(payload);
       if (previewQuizTotalMarks) {
         previewQuizTotalMarks.textContent = payload.marks_per_question
           ? `${payload.total_marks} (${payload.marks_per_question} mark/question)`
@@ -3130,36 +3266,120 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
+  function syncConfirmDeleteQuizButton() {
+    if (!confirmDeleteQuizBtn) return;
+    const typed = deleteQuizConfirmInput ? deleteQuizConfirmInput.value.trim() : '';
+    const titleMatches = Boolean(pendingDeleteQuizTitle && typed === pendingDeleteQuizTitle.trim());
+    confirmDeleteQuizBtn.disabled =
+      isDeletingQuiz || !pendingDeleteQuizId || pendingDeleteQuizHasActive || !titleMatches;
+  }
+
+  function openDeleteQuizConfirm(quiz) {
+    clearBoxAlert(manageQuizzesAlert);
+    pendingDeleteQuizId = quiz.id;
+    pendingDeleteQuizTitle = String(quiz.title || '').trim();
+    const activeCount = Number(quiz.active_attempt_count || 0);
+    pendingDeleteQuizHasActive = activeCount > 0;
+
+    if (deleteQuizConfirmText) {
+      deleteQuizConfirmText.textContent = `Permanently delete quiz "${quiz.title}" (${quiz.status})? This cannot be undone.`;
+    }
+    if (deleteQuizImpactSummary) {
+      deleteQuizImpactSummary.textContent = `Impact: ${quiz.attempt_count || 0} exam attempt(s), ${quiz.evaluated_count || 0} result record(s), and quiz-specific assignments will be permanently removed. Shared Question Bank questions, student accounts, and other quizzes will remain intact.`;
+    }
+    if (deleteQuizActiveWarning) {
+      if (activeCount > 0) {
+        deleteQuizActiveWarning.textContent = `Deletion blocked: ${activeCount} active in-progress student attempt(s) currently exist. Close the quiz or wait until active attempts conclude.`;
+        deleteQuizActiveWarning.hidden = false;
+      } else {
+        deleteQuizActiveWarning.hidden = true;
+      }
+    }
+    if (deleteQuizConfirmInput) {
+      deleteQuizConfirmInput.value = '';
+      deleteQuizConfirmInput.disabled = pendingDeleteQuizHasActive;
+    }
+    syncConfirmDeleteQuizButton();
+    if (deleteQuizConfirmBox) deleteQuizConfirmBox.hidden = false;
+    if (!pendingDeleteQuizHasActive && deleteQuizConfirmInput) {
+      deleteQuizConfirmInput.focus();
+    }
+  }
+
+  if (deleteQuizConfirmInput) {
+    deleteQuizConfirmInput.addEventListener('input', syncConfirmDeleteQuizButton);
+  }
+
   if (cancelDeleteQuizBtn) {
     cancelDeleteQuizBtn.addEventListener('click', () => {
+      if (isDeletingQuiz) return;
       pendingDeleteQuizId = null;
+      pendingDeleteQuizTitle = '';
+      pendingDeleteQuizHasActive = false;
+      if (deleteQuizConfirmInput) deleteQuizConfirmInput.value = '';
       if (deleteQuizConfirmBox) deleteQuizConfirmBox.hidden = true;
     });
   }
 
   if (confirmDeleteQuizBtn) {
     confirmDeleteQuizBtn.addEventListener('click', async () => {
-      if (!pendingDeleteQuizId) return;
+      if (!pendingDeleteQuizId || pendingDeleteQuizHasActive || isDeletingQuiz) return;
+      const typedTitle = deleteQuizConfirmInput ? deleteQuizConfirmInput.value.trim() : '';
+      if (typedTitle !== pendingDeleteQuizTitle) {
+        setBoxAlert(
+          manageQuizzesAlert,
+          'error',
+          `Please type the exact quiz name "${pendingDeleteQuizTitle}" to confirm deletion.`
+        );
+        return;
+      }
+
       clearBoxAlert(manageQuizzesAlert);
+      isDeletingQuiz = true;
       confirmDeleteQuizBtn.disabled = true;
+      confirmDeleteQuizBtn.textContent = 'Deleting...';
 
       try {
-        const response = await fetch(`/api/admin/quizzes/${pendingDeleteQuizId}`, {
+        const deletedId = pendingDeleteQuizId;
+        const response = await fetch(`/api/admin/quizzes/${deletedId}`, {
           method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
           credentials: 'same-origin',
+          body: JSON.stringify({ confirm_title: typedTitle }),
         });
+        if (response.status === 401) {
+          redirectToLogin();
+          return;
+        }
         const data = await response.json().catch(() => ({}));
         if (!response.ok) {
-          setBoxAlert(manageQuizzesAlert, 'error', data.message || 'Unable to delete draft quiz.');
+          setBoxAlert(manageQuizzesAlert, 'error', data.message || 'Unable to permanently delete quiz.');
           return;
         }
         if (quizDetailsPanel) quizDetailsPanel.hidden = true;
-        setBoxAlert(manageQuizzesAlert, 'success', data.message || 'Draft quiz deleted.');
-        await Promise.all([loadAdminQuizzes(), loadDashboardOverview(), loadQuestionSets()]);
-      } finally {
+        if (resultsQuizFilter && String(resultsQuizFilter.value) === String(deletedId)) {
+          resultsQuizFilter.value = '';
+        }
+        selectedResultStudentIds.clear();
+        if (deleteResultsConfirmBox) deleteResultsConfirmBox.hidden = true;
         pendingDeleteQuizId = null;
+        pendingDeleteQuizTitle = '';
+        pendingDeleteQuizHasActive = false;
+        if (deleteQuizConfirmInput) deleteQuizConfirmInput.value = '';
         if (deleteQuizConfirmBox) deleteQuizConfirmBox.hidden = true;
-        confirmDeleteQuizBtn.disabled = false;
+        setBoxAlert(manageQuizzesAlert, 'success', data.message || 'Quiz permanently deleted.');
+        await Promise.all([
+          loadAdminQuizzes(),
+          loadDashboardOverview(),
+          loadQuestionSets(),
+          loadAdminResults(),
+        ]);
+      } catch {
+        setBoxAlert(manageQuizzesAlert, 'error', 'Network error while deleting quiz.');
+      } finally {
+        isDeletingQuiz = false;
+        confirmDeleteQuizBtn.textContent = 'Permanently Delete Quiz';
+        syncConfirmDeleteQuizButton();
       }
     });
   }
@@ -3282,8 +3502,16 @@ document.addEventListener('DOMContentLoaded', async () => {
       viewResultsBtn.textContent = 'View Results';
       viewResultsBtn.addEventListener('click', async () => {
         if (resultsQuizFilter) resultsQuizFilter.value = String(quiz.id);
-        updateSelectedQuizBanner(quizzes);
+        selectedResultStudentIds.clear();
+        pendingResultsDeleteAction = null;
+        if (deleteResultsConfirmBox) deleteResultsConfirmBox.hidden = true;
         if (adminResultDetailPanel) adminResultDetailPanel.hidden = true;
+        if (selectAllResultsCheckbox) {
+          selectAllResultsCheckbox.checked = false;
+          selectAllResultsCheckbox.indeterminate = false;
+        }
+        updateSelectedQuizBanner(quizzes);
+        updateResultsBulkControls();
         await loadAdminResults();
       });
       btnWrap.appendChild(viewResultsBtn);
@@ -3360,6 +3588,124 @@ document.addEventListener('DOMContentLoaded', async () => {
     return span;
   }
 
+  function getSelectedResultsQuizObj() {
+    const selectedQuizId = resultsQuizFilter ? Number.parseInt(resultsQuizFilter.value, 10) : NaN;
+    if (!Number.isInteger(selectedQuizId) || selectedQuizId < 1) return null;
+    return cachedAdminQuizzes.find((q) => Number(q.id) === selectedQuizId) || { id: selectedQuizId, title: `Quiz #${selectedQuizId}` };
+  }
+
+  function updateResultsBulkControls() {
+    const selectedQuiz = getSelectedResultsQuizObj();
+    const hasSpecificQuiz = Boolean(selectedQuiz);
+    const displayedStudentIds = [
+      ...new Set(
+        cachedAdminResults
+          .map((item) => Number(item.student_id))
+          .filter((sid) => Number.isInteger(sid) && sid > 0)
+      ),
+    ];
+    const selectedVisibleCount = displayedStudentIds.filter((sid) =>
+      selectedResultStudentIds.has(sid)
+    ).length;
+
+    if (selectedResultsCountLabel) {
+      selectedResultsCountLabel.textContent = `${selectedResultStudentIds.size} student(s) selected`;
+    }
+    if (selectAllResultsCheckbox) {
+      selectAllResultsCheckbox.disabled = displayedStudentIds.length === 0 || isDeletingResults;
+      selectAllResultsCheckbox.checked =
+        displayedStudentIds.length > 0 && selectedVisibleCount === displayedStudentIds.length;
+      selectAllResultsCheckbox.indeterminate =
+        selectedVisibleCount > 0 && selectedVisibleCount < displayedStudentIds.length;
+    }
+    if (resultsDeleteScopeHint) {
+      resultsDeleteScopeHint.textContent = hasSpecificQuiz
+        ? `Target quiz: "${selectedQuiz.title}"`
+        : 'Select a specific quiz in the Quiz filter above to delete selected or all results.';
+    }
+    if (deleteSelectedResultsBtn) {
+      deleteSelectedResultsBtn.disabled =
+        isDeletingResults || !hasSpecificQuiz || selectedResultStudentIds.size === 0;
+    }
+    if (deleteAllQuizResultsBtn) {
+      const quizHasAttempts = selectedQuiz
+        ? Number(selectedQuiz.attempt_count || 0) > 0 || cachedAdminResults.length > 0
+        : false;
+      deleteAllQuizResultsBtn.disabled = isDeletingResults || !hasSpecificQuiz || !quizHasAttempts;
+    }
+  }
+
+  function openDeleteResultsConfirmation(mode) {
+    clearBoxAlert(resultsAlert);
+    const selectedQuiz = getSelectedResultsQuizObj();
+    if (!selectedQuiz) {
+      setBoxAlert(resultsAlert, 'error', 'Please select a specific quiz first before deleting results.');
+      return;
+    }
+
+    if (mode === 'all') {
+      const attemptCount = Number(selectedQuiz.attempt_count || cachedAdminResults.length || 0);
+      const studentCount = Number(
+        selectedQuiz.attempted_students_count ||
+          new Set(cachedAdminResults.map((r) => r.student_id)).size ||
+          0
+      );
+      if (attemptCount < 1) {
+        setBoxAlert(resultsAlert, 'error', `No results or attempts exist for "${selectedQuiz.title}".`);
+        return;
+      }
+      pendingResultsDeleteAction = {
+        mode: 'all',
+        quizId: selectedQuiz.id,
+        quizTitle: selectedQuiz.title,
+      };
+      if (deleteResultsConfirmText) {
+        deleteResultsConfirmText.textContent = `Delete ALL results for "${selectedQuiz.title}"? This will remove ${attemptCount} attempt/result record(s) across ${studentCount} student(s).`;
+      }
+      if (deleteResultsImpactWarning) {
+        deleteResultsImpactWarning.textContent =
+          'The quiz itself, Question Bank, student accounts/roster, and results for all other quizzes will remain untouched.';
+      }
+      if (deleteResultsConfirmBox) deleteResultsConfirmBox.hidden = false;
+      return;
+    }
+
+    const selectedIds = Array.from(selectedResultStudentIds);
+    if (selectedIds.length === 0) {
+      setBoxAlert(resultsAlert, 'error', 'Select at least one student row first.');
+      return;
+    }
+
+    const selectedSet = new Set(selectedIds);
+    const matchingRows = cachedAdminResults.filter(
+      (r) => Number(r.quiz_id) === Number(selectedQuiz.id) && selectedSet.has(Number(r.student_id))
+    );
+    const matchedStudentIds = new Set(matchingRows.map((r) => Number(r.student_id)));
+    if (matchingRows.length === 0 || matchedStudentIds.size !== selectedIds.length) {
+      setBoxAlert(
+        resultsAlert,
+        'error',
+        `All selected students must have results or attempts belonging to "${selectedQuiz.title}".`
+      );
+      return;
+    }
+
+    pendingResultsDeleteAction = {
+      mode: 'selected',
+      quizId: selectedQuiz.id,
+      quizTitle: selectedQuiz.title,
+      studentIds: selectedIds,
+    };
+    if (deleteResultsConfirmText) {
+      deleteResultsConfirmText.textContent = `Delete results for ${selectedIds.length} selected student(s) (${matchingRows.length} attempt/result record(s)) in "${selectedQuiz.title}"?`;
+    }
+    if (deleteResultsImpactWarning) {
+      deleteResultsImpactWarning.textContent =
+        'Only records belonging to the selected student(s) in this quiz will be deleted. Unselected students, other quizzes, Question Bank, and student accounts remain untouched.';
+    }
+    if (deleteResultsConfirmBox) deleteResultsConfirmBox.hidden = false;
+  }
+
   async function loadAdminResults() {
     if (!adminResultsTableBody) return;
     clearBoxAlert(resultsAlert);
@@ -3398,22 +3744,50 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
 
       const results = data.results || [];
+      cachedAdminResults = results;
+      const visibleStudentSet = new Set(results.map((r) => Number(r.student_id)));
+      Array.from(selectedResultStudentIds).forEach((sid) => {
+        if (!visibleStudentSet.has(sid)) {
+          selectedResultStudentIds.delete(sid);
+        }
+      });
+
       adminResultsTableBody.replaceChildren();
 
       if (results.length === 0) {
         const tr = document.createElement('tr');
         const td = document.createElement('td');
-        td.colSpan = 15;
+        td.colSpan = 16;
         td.className = 'table-empty';
         td.textContent = 'No attempts match the selected quiz or filter criteria.';
         tr.appendChild(td);
         adminResultsTableBody.appendChild(tr);
+        updateResultsBulkControls();
         return;
       }
 
       results.forEach((item) => {
         const tr = document.createElement('tr');
         const isInProgress = item.attempt_status === 'in_progress';
+        const sid = Number(item.student_id);
+
+        const tdSelect = document.createElement('td');
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = selectedResultStudentIds.has(sid);
+        cb.setAttribute('aria-label', `Select ${item.student_name || 'student'} results`);
+        cb.addEventListener('change', () => {
+          if (cb.checked) {
+            selectedResultStudentIds.add(sid);
+          } else {
+            selectedResultStudentIds.delete(sid);
+          }
+          // Keep duplicate attempts by same student visually synchronized
+          loadAdminResultsCheckSync(sid, cb.checked);
+          updateResultsBulkControls();
+        });
+        cb.setAttribute('data-student-id', String(sid));
+        tdSelect.appendChild(cb);
 
         const tdStudent = document.createElement('td');
         tdStudent.textContent = item.student_name || '-';
@@ -3479,6 +3853,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         tdAct.appendChild(viewBtn);
 
         tr.append(
+          tdSelect,
           tdStudent,
           tdRoll,
           tdEmail,
@@ -3497,11 +3872,21 @@ document.addEventListener('DOMContentLoaded', async () => {
         );
         adminResultsTableBody.appendChild(tr);
       });
+      updateResultsBulkControls();
     } catch {
       setBoxAlert(resultsAlert, 'error', 'Network error while loading results.');
     } finally {
       if (adminResultsLoading) adminResultsLoading.hidden = true;
     }
+  }
+
+  function loadAdminResultsCheckSync(studentId, checked) {
+    if (!adminResultsTableBody) return;
+    adminResultsTableBody
+      .querySelectorAll(`input[type="checkbox"][data-student-id="${studentId}"]`)
+      .forEach((box) => {
+        box.checked = checked;
+      });
   }
 
   async function showAdminResultDetails(attemptId) {
@@ -3650,8 +4035,115 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   if (resultsQuizFilter) {
     resultsQuizFilter.addEventListener('change', async () => {
+      selectedResultStudentIds.clear();
+      pendingResultsDeleteAction = null;
+      if (deleteResultsConfirmBox) deleteResultsConfirmBox.hidden = true;
       if (adminResultDetailPanel) adminResultDetailPanel.hidden = true;
+      if (selectAllResultsCheckbox) {
+        selectAllResultsCheckbox.checked = false;
+        selectAllResultsCheckbox.indeterminate = false;
+      }
+      updateResultsBulkControls();
       await Promise.all([loadAdminQuizzes(), loadAdminResults()]);
+    });
+  }
+
+  if (selectAllResultsCheckbox) {
+    selectAllResultsCheckbox.addEventListener('change', () => {
+      const shouldCheck = selectAllResultsCheckbox.checked;
+      cachedAdminResults.forEach((item) => {
+        const sid = Number(item.student_id);
+        if (Number.isInteger(sid) && sid > 0) {
+          if (shouldCheck) {
+            selectedResultStudentIds.add(sid);
+          } else {
+            selectedResultStudentIds.delete(sid);
+          }
+          loadAdminResultsCheckSync(sid, shouldCheck);
+        }
+      });
+      updateResultsBulkControls();
+    });
+  }
+
+  if (deleteSelectedResultsBtn) {
+    deleteSelectedResultsBtn.addEventListener('click', () =>
+      openDeleteResultsConfirmation('selected')
+    );
+  }
+
+  if (deleteAllQuizResultsBtn) {
+    deleteAllQuizResultsBtn.addEventListener('click', () =>
+      openDeleteResultsConfirmation('all')
+    );
+  }
+
+  if (cancelDeleteResultsBtn) {
+    cancelDeleteResultsBtn.addEventListener('click', () => {
+      if (isDeletingResults) return;
+      pendingResultsDeleteAction = null;
+      if (deleteResultsConfirmBox) deleteResultsConfirmBox.hidden = true;
+    });
+  }
+
+  if (confirmDeleteResultsBtn) {
+    confirmDeleteResultsBtn.addEventListener('click', async () => {
+      if (!pendingResultsDeleteAction || isDeletingResults) return;
+      clearBoxAlert(resultsAlert);
+      isDeletingResults = true;
+      confirmDeleteResultsBtn.disabled = true;
+      confirmDeleteResultsBtn.textContent = 'Deleting...';
+      updateResultsBulkControls();
+
+      try {
+        const action = pendingResultsDeleteAction;
+        const url =
+          action.mode === 'all'
+            ? `/api/admin/results/quiz/${action.quizId}`
+            : `/api/admin/results/quiz/${action.quizId}/selected`;
+        const fetchOptions = {
+          method: 'DELETE',
+          credentials: 'same-origin',
+        };
+        if (action.mode === 'selected') {
+          fetchOptions.headers = { 'Content-Type': 'application/json' };
+          fetchOptions.body = JSON.stringify({ student_ids: action.studentIds });
+        }
+
+        const response = await fetch(url, fetchOptions);
+        if (response.status === 401) {
+          redirectToLogin();
+          return;
+        }
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          setBoxAlert(resultsAlert, 'error', data.message || 'Unable to delete results.');
+          return;
+        }
+
+        selectedResultStudentIds.clear();
+        pendingResultsDeleteAction = null;
+        if (deleteResultsConfirmBox) deleteResultsConfirmBox.hidden = true;
+        if (adminResultDetailPanel) adminResultDetailPanel.hidden = true;
+        const successMessage = data.message || 'Results deleted successfully.';
+        try {
+          await Promise.all([
+            loadAdminQuizzes(),
+            loadAdminResults(),
+            loadDashboardOverview(),
+          ]);
+        } catch {
+          // Deletion already succeeded; do not override with a deletion failure
+        }
+        setBoxAlert(resultsAlert, 'success', successMessage);
+      } catch {
+        setBoxAlert(resultsAlert, 'error', 'Network error while deleting results.');
+      } finally {
+        isDeletingResults = false;
+        confirmDeleteResultsBtn.disabled = false;
+        confirmDeleteResultsBtn.textContent = 'Confirm Delete Results';
+        updateResultsBulkControls();
+      }
     });
   }
 
@@ -3677,6 +4169,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (resultsQuizFilter) resultsQuizFilter.value = '';
       if (resultsStatusFilter) resultsStatusFilter.value = '';
       if (resultsSearchInput) resultsSearchInput.value = '';
+      selectedResultStudentIds.clear();
+      pendingResultsDeleteAction = null;
+      if (deleteResultsConfirmBox) deleteResultsConfirmBox.hidden = true;
       if (adminResultDetailPanel) adminResultDetailPanel.hidden = true;
       await Promise.all([loadAdminQuizzes(), loadAdminResults()]);
     });

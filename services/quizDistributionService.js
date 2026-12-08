@@ -152,12 +152,26 @@ async function assignAttemptQuestions(attemptId, existingClient = null) {
  * Returns assigned questions for a student attempt in their saved display and option order,
  * strictly excluding correct_answer.
  */
-async function getStudentAttemptQuestions(attemptId, existingClient = null) {
+async function getStudentAttemptQuestions(
+  attemptId,
+  existingClient = null,
+  { questionOrder = null } = {}
+) {
+  const params = [attemptId];
+  let orderFilterSql = '';
+  if (Number.isInteger(questionOrder) && questionOrder >= 1) {
+    params.push(questionOrder);
+    orderFilterSql = ` AND eaq.question_order = $${params.length}`;
+  }
+
   const rows = await queryAll(
     `SELECT
        eaq.question_id,
        eaq.question_order,
        eaq.option_order,
+       eaq.started_at,
+       eaq.expires_at,
+       eaq.completed_at,
        q.question_text,
        q.option_a,
        q.option_b,
@@ -172,9 +186,9 @@ async function getStudentAttemptQuestions(attemptId, existingClient = null) {
      INNER JOIN questions q ON eaq.question_id = q.id
      LEFT JOIN student_answers sa
        ON sa.attempt_id = eaq.attempt_id AND sa.question_id = eaq.question_id
-     WHERE eaq.attempt_id = $1
+     WHERE eaq.attempt_id = $1${orderFilterSql}
      ORDER BY eaq.question_order ASC`,
-    [attemptId],
+    params,
     existingClient
   );
 
@@ -204,6 +218,43 @@ async function getStudentAttemptQuestions(attemptId, existingClient = null) {
       is_answered: Boolean(row.selected_answer),
       answered_at:
         row.answered_at instanceof Date ? row.answered_at.toISOString() : row.answered_at || null,
+      started_at:
+        row.started_at instanceof Date ? row.started_at.toISOString() : row.started_at || null,
+      expires_at:
+        row.expires_at instanceof Date ? row.expires_at.toISOString() : row.expires_at || null,
+      completed_at:
+        row.completed_at instanceof Date ? row.completed_at.toISOString() : row.completed_at || null,
+    };
+  });
+}
+
+async function getPerQuestionProgressSummary(attemptId, currentOrder, existingClient = null) {
+  const rows = await queryAll(
+    `SELECT
+       eaq.question_order,
+       (sa.selected_answer IS NOT NULL) AS is_answered,
+       (eaq.completed_at IS NOT NULL) AS is_completed
+     FROM exam_attempt_questions eaq
+     LEFT JOIN student_answers sa
+       ON sa.attempt_id = eaq.attempt_id AND sa.question_id = eaq.question_id
+     WHERE eaq.attempt_id = $1
+     ORDER BY eaq.question_order ASC`,
+    [attemptId],
+    existingClient
+  );
+
+  return rows.map((row) => {
+    const order = Number(row.question_order);
+    let state = 'upcoming';
+    if (order === Number(currentOrder)) {
+      state = 'current';
+    } else if (order < Number(currentOrder) || row.is_completed) {
+      state = 'completed';
+    }
+    return {
+      question_order: order,
+      is_answered: Boolean(row.is_answered),
+      state,
     };
   });
 }
@@ -214,4 +265,5 @@ module.exports = {
   validateQuestionCount,
   assignAttemptQuestions,
   getStudentAttemptQuestions,
+  getPerQuestionProgressSummary,
 };

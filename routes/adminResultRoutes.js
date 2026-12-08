@@ -5,6 +5,8 @@ const {
   listAdminResults,
   getAdminResultDetails,
   exportAdminResultsCsv,
+  deleteAllResultsForQuiz,
+  deleteSelectedResultsForQuiz,
 } = require('../services/resultEvaluationService');
 
 const router = express.Router();
@@ -52,6 +54,33 @@ router.get('/', async (req, res, next) => {
       status: 'ok',
       overview,
       results,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.delete('/quiz/:quizId/selected', async (req, res, next) => {
+  try {
+    const studentIds = req.body && Array.isArray(req.body.student_ids) ? req.body.student_ids : [];
+    const result = await deleteSelectedResultsForQuiz(req.params.quizId, studentIds);
+    return res.status(200).json({
+      status: 'ok',
+      message: `Deleted ${result.deleted_attempts} attempt/result record(s) for ${result.deleted_students} selected student(s) in "${result.quiz_title}".`,
+      ...result,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.delete('/quiz/:quizId', async (req, res, next) => {
+  try {
+    const result = await deleteAllResultsForQuiz(req.params.quizId);
+    return res.status(200).json({
+      status: 'ok',
+      message: `Deleted all ${result.deleted_attempts} attempt/result record(s) (${result.deleted_students} student(s)) for "${result.quiz_title}".`,
+      ...result,
     });
   } catch (err) {
     return next(err);

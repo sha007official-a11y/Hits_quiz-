@@ -876,8 +876,34 @@
               </div>
 
               <div class="form-group">
-                <label for="quizDuration" class="form-label">Quiz Duration (Minutes)</label>
-                <input type="number" id="quizDuration" class="form-input" min="1" max="600" value="15" required />
+                <label for="quizTimerMode" class="form-label">Timer Mode</label>
+                <select id="quizTimerMode" class="form-input">
+                  <option value="per_question">Per-Question Timer + Review Period (Recommended)</option>
+                  <option value="overall">Legacy Overall Quiz Timer</option>
+                </select>
+                <span id="quizTimerCalculatedSummary" class="auth-helper-note">
+                  60s per question + 180s review period
+                </span>
+              </div>
+
+              <div id="perQuestionTimerGroup" class="form-group" style="grid-column: 1 / -1;">
+                <div class="timer-config-grid">
+                  <div class="form-group" style="margin-bottom: 0;">
+                    <label for="quizPerQuestionSeconds" class="form-label">Time Per Question (Seconds)</label>
+                    <input type="number" id="quizPerQuestionSeconds" class="form-input" min="10" max="600" value="60" required />
+                    <span class="auth-helper-note">Default: 60 seconds (10s – 600s)</span>
+                  </div>
+                  <div class="form-group" style="margin-bottom: 0;">
+                    <label for="quizReviewPeriodSeconds" class="form-label">Review Period (Seconds)</label>
+                    <input type="number" id="quizReviewPeriodSeconds" class="form-input" min="10" max="1800" value="180" required />
+                    <span class="auth-helper-note">Default: 180 seconds / 3 mins (10s – 1800s)</span>
+                  </div>
+                </div>
+              </div>
+
+              <div id="overallTimerGroup" class="form-group" hidden>
+                <label for="quizDuration" class="form-label">Overall Quiz Duration (Minutes)</label>
+                <input type="number" id="quizDuration" class="form-input" min="1" max="600" value="15" />
                 <div class="duration-presets">
                   <button type="button" class="btn btn-outline btn-sm duration-preset-btn" data-duration="10">10 mins</button>
                   <button type="button" class="btn btn-outline btn-sm duration-preset-btn" data-duration="15">15 mins</button>
@@ -1018,9 +1044,23 @@
 
           <div id="deleteQuizConfirmBox" class="confirm-delete-box" hidden>
             <p id="deleteQuizConfirmText" class="confirm-delete-text"></p>
+            <p id="deleteQuizImpactSummary" class="auth-helper-note" style="margin: 0; color: #7f1d1d;"></p>
+            <p id="deleteQuizActiveWarning" class="confirm-delete-warning" hidden></p>
+            <div class="form-group" style="margin: 0;">
+              <label for="deleteQuizConfirmInput" class="form-label" style="font-size: 0.86rem; color: #991b1b;">
+                Type the exact quiz name to confirm permanent deletion:
+              </label>
+              <input
+                type="text"
+                id="deleteQuizConfirmInput"
+                class="form-input confirm-delete-input"
+                placeholder="Type exact quiz name..."
+                autocomplete="off"
+              />
+            </div>
             <div class="table-actions">
-              <button type="button" id="confirmDeleteQuizBtn" class="btn btn-primary btn-sm">
-                Confirm Delete
+              <button type="button" id="confirmDeleteQuizBtn" class="btn btn-danger btn-sm" disabled>
+                Permanently Delete Quiz
               </button>
               <button type="button" id="cancelDeleteQuizBtn" class="btn btn-outline btn-sm">
                 Cancel
@@ -1198,11 +1238,42 @@
           </p>
           <p id="adminResultsLoading" class="loading-text" hidden>Loading student results...</p>
 
+          <div id="resultsBulkActionBar" class="bulk-action-bar">
+            <label class="checkbox-inline" style="font-size: 0.9rem;">
+              <input type="checkbox" id="selectAllResultsCheckbox" />
+              <span>Select All</span>
+            </label>
+            <span id="selectedResultsCountLabel" class="auth-helper-note">0 selected</span>
+            <span id="resultsDeleteScopeHint" class="auth-helper-note">
+              Select a specific quiz in the Quiz filter above to delete results.
+            </span>
+            <button type="button" id="deleteSelectedResultsBtn" class="btn btn-danger btn-sm" disabled>
+              Delete Selected
+            </button>
+            <button type="button" id="deleteAllQuizResultsBtn" class="btn btn-danger btn-sm" disabled>
+              Delete All Results
+            </button>
+          </div>
+
+          <div id="deleteResultsConfirmBox" class="confirm-delete-box" hidden>
+            <p id="deleteResultsConfirmText" class="confirm-delete-text"></p>
+            <p id="deleteResultsImpactWarning" class="auth-helper-note" style="margin: 0; color: #7f1d1d;"></p>
+            <div class="table-actions">
+              <button type="button" id="confirmDeleteResultsBtn" class="btn btn-danger btn-sm">
+                Confirm Delete Results
+              </button>
+              <button type="button" id="cancelDeleteResultsBtn" class="btn btn-outline btn-sm">
+                Cancel
+              </button>
+            </div>
+          </div>
+
           <!-- Student Results Table -->
           <div class="table-responsive">
             <table class="data-table">
               <thead>
                 <tr>
+                  <th style="width: 42px;">Select</th>
                   <th>Student</th>
                   <th>Roll Number</th>
                   <th>Email</th>
@@ -1222,7 +1293,7 @@
               </thead>
               <tbody id="adminResultsTableBody">
                 <tr>
-                  <td colspan="15" class="table-empty">Loading results...</td>
+                  <td colspan="16" class="table-empty">Loading results...</td>
                 </tr>
               </tbody>
             </table>

@@ -2491,3 +2491,69 @@ a {
   border: 1px solid #dbe4f0;
   border-radius: 8px;
 }
+
+.confirm-delete-input {
+  max-width: 360px;
+  border-color: #fca5a5;
+  background-color: #ffffff;
+}
+
+.confirm-delete-input:focus {
+  border-color: #b91c1c;
+  box-shadow: 0 0 0 3px rgba(185, 28, 28, 0.14);
+}
+
+.timer-config-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 0.85rem;
+}
+
+.exam-phase-banner {
+  margin-bottom: 1rem;
+  padding: 0.8rem 1rem;
+  border-radius: 8px;
+  border: 1px solid #bfdbfe;
+  background-color: #eff6ff;
+  color: #1e3a8a;
+  font-size: 0.92rem;
+  font-weight: 600;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.exam-phase-banner.is-review {
+  border-color: #86efac;
+  background-color: #f0fdf4;
+  color: #14532d;
+}
+
+.exam-phase-banner[hidden] {
+  display: none;
+}
+
+.q-nav-btn.is-locked {
+  opacity: 0.55;
+  cursor: not-allowed;
+  background-color: #f1f5f9;
+  color: #64748b;
+  border-style: dashed;
+}
+
+.q-nav-btn.is-completed {
+  opacity: 0.8;
+  cursor: not-allowed;
+}
+
+.exam-question-subhint {
+  margin: 0.35rem 0 0;
+  font-size: 0.82rem;
+  color: #64748b;
+}
+
+.btn[hidden] {
+  display: none;
+}

@@ -80,7 +80,11 @@ document.addEventListener('DOMContentLoaded', async () => {
 
       const meta = document.createElement('p');
       meta.className = 'quiz-item-meta';
-      meta.textContent = `${quiz.total_questions} questions · ${quiz.duration_minutes} mins · ${quiz.total_marks} marks · Attempts: ${quiz.completed_attempts || 0}/${quiz.max_attempts || 1}`;
+      const timingLabel =
+        quiz.timer_mode === 'per_question'
+          ? `${quiz.per_question_seconds || 60}s/question + ${Math.round((quiz.review_period_seconds || 180) / 60)}m review`
+          : `${quiz.duration_minutes} mins`;
+      meta.textContent = `${quiz.total_questions} questions · ${timingLabel} · ${quiz.total_marks} marks · Attempts: ${quiz.completed_attempts || 0}/${quiz.max_attempts || 1}`;
 
       const actionLink = document.createElement('a');
       if (quiz.has_active_attempt) {

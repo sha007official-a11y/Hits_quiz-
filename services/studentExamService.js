@@ -2,34 +2,31 @@ const { queryAll, queryOne, withTransaction } = require('../config/database');
 const {
   assignAttemptQuestions,
   getStudentAttemptQuestions,
+  getPerQuestionProgressSummary,
 } = require('./quizDistributionService');
 const {
   evaluateAndFinalizeAttemptTx,
 } = require('./resultEvaluationService');
+const {
+  DEFAULT_PER_QUESTION_SECONDS,
+  DEFAULT_REVIEW_PERIOD_SECONDS,
+  ATTEMPT_SELECT_COLUMNS,
+  toIso,
+  toMs,
+  computeRemainingSeconds,
+  computeAttemptTotalCeilingMs,
+  buildInitialAttemptTiming,
+  stampQuestionWindowTx,
+  markQuestionCompletedTx,
+  reconcileAttemptLifecycleTx,
+  finalizeExpiredAttemptsForStudentTx,
+} = require('./examTimerService');
 
 function createExamError(message, status = 400, code = undefined) {
   const err = new Error(message);
   err.status = status;
   if (code) err.code = code;
   return err;
-}
-
-function toIso(val) {
-  return val instanceof Date ? val.toISOString() : val || null;
-}
-
-function computeRemainingSeconds(expiresAtIso, nowMs = Date.now()) {
-  if (!expiresAtIso) return 0;
-  const expMs = new Date(expiresAtIso).getTime();
-  if (Number.isNaN(expMs)) return 0;
-  return Math.max(0, Math.floor((expMs - nowMs) / 1000));
-}
-
-function isAttemptExpired(attempt, nowMs = Date.now()) {
-  if (!attempt || !attempt.expires_at) return false;
-  const expMs = new Date(attempt.expires_at).getTime();
-  if (Number.isNaN(expMs)) return false;
-  return nowMs >= expMs;
 }
 
 async function gradeAndFinalizeAttempt(attemptId, targetStatus, submittedAtIso, client = null) {
@@ -43,27 +40,7 @@ async function gradeAndFinalizeAttempt(attemptId, targetStatus, submittedAtIso, 
 }
 
 async function finalizeExpiredAttemptsForStudent(studentId, existingClient = null) {
-  return withTransaction(async (client) => {
-    const activeRes = await client.query(
-      `SELECT id, expires_at
-       FROM exam_attempts
-       WHERE student_id = $1 AND status = 'in_progress'
-       FOR UPDATE`,
-      [studentId]
-    );
-    const nowMs = Date.now();
-    const submittedAtIso = new Date(nowMs).toISOString();
-    let finalizedCount = 0;
-
-    for (const row of activeRes.rows) {
-      if (isAttemptExpired(row, nowMs)) {
-        await gradeAndFinalizeAttempt(row.id, 'auto_submitted', submittedAtIso, client);
-        finalizedCount += 1;
-      }
-    }
-
-    return finalizedCount;
-  }, existingClient);
+  return finalizeExpiredAttemptsForStudentTx(studentId, existingClient);
 }
 
 async function formatAttemptResponse(attempt, quiz, includeQuestions = false, client = null) {
@@ -100,19 +77,56 @@ async function formatAttemptResponse(attempt, quiz, includeQuestions = false, cl
         ? 0
         : null;
 
+  const timerMode =
+    attempt.timer_mode === 'per_question' || (quiz && quiz.timer_mode === 'per_question' && !attempt.timer_mode)
+      ? 'per_question'
+      : 'overall';
+  const perQuestionSeconds =
+    Number(attempt.per_question_seconds) ||
+    (quiz && Number(quiz.per_question_seconds)) ||
+    DEFAULT_PER_QUESTION_SECONDS;
+  const reviewPeriodSeconds =
+    Number(attempt.review_period_seconds) ||
+    (quiz && Number(quiz.review_period_seconds)) ||
+    DEFAULT_REVIEW_PERIOD_SECONDS;
+  const currentPhase =
+    timerMode === 'per_question'
+      ? attempt.current_phase === 'review'
+        ? 'review'
+        : 'question'
+      : 'overall';
+  const currentQuestionOrder = Math.max(1, Number(attempt.current_question_order) || 1);
+  const activeDeadlineIso =
+    timerMode === 'per_question'
+      ? toIso(attempt.phase_expires_at || attempt.expires_at)
+      : toIso(attempt.expires_at);
+
   const payload = {
     id: attempt.id,
     quiz_id: attempt.quiz_id,
     quiz_title: quiz ? quiz.title : undefined,
     duration_minutes: quiz ? quiz.duration_minutes : undefined,
+    timer_mode: timerMode,
+    per_question_seconds: perQuestionSeconds,
+    review_period_seconds: reviewPeriodSeconds,
+    current_phase: currentPhase,
+    current_question_order: currentQuestionOrder,
     total_questions: quiz ? quiz.total_questions : undefined,
     total_marks: resolvedTotalMarks,
     started_at: toIso(attempt.started_at),
     expires_at: toIso(attempt.expires_at),
+    phase_started_at: toIso(attempt.phase_started_at || attempt.started_at),
+    phase_expires_at: activeDeadlineIso,
+    review_started_at: toIso(attempt.review_started_at),
+    review_expires_at: toIso(attempt.review_expires_at),
     submitted_at: toIso(attempt.submitted_at),
     remaining_seconds:
       attempt.status === 'in_progress'
         ? computeRemainingSeconds(attempt.expires_at, nowMs)
+        : 0,
+    phase_remaining_seconds:
+      attempt.status === 'in_progress'
+        ? computeRemainingSeconds(activeDeadlineIso, nowMs)
         : 0,
     server_time: new Date(nowMs).toISOString(),
     status: attempt.status,
@@ -124,7 +138,25 @@ async function formatAttemptResponse(attempt, quiz, includeQuestions = false, cl
   };
 
   if (includeQuestions && attempt.status === 'in_progress') {
-    payload.questions = await getStudentAttemptQuestions(attempt.id, client);
+    if (timerMode === 'per_question' && currentPhase === 'question') {
+      payload.questions = await getStudentAttemptQuestions(attempt.id, client, {
+        questionOrder: currentQuestionOrder,
+      });
+      payload.question_progress = await getPerQuestionProgressSummary(
+        attempt.id,
+        currentQuestionOrder,
+        client
+      );
+    } else {
+      payload.questions = await getStudentAttemptQuestions(attempt.id, client);
+      if (timerMode === 'per_question') {
+        payload.question_progress = await getPerQuestionProgressSummary(
+          attempt.id,
+          currentQuestionOrder,
+          client
+        );
+      }
+    }
   }
 
   return payload;
@@ -138,6 +170,9 @@ async function listPublishedQuizzesForStudent(studentId) {
        q.title,
        q.description,
        q.duration_minutes,
+       q.timer_mode,
+       q.per_question_seconds,
+       q.review_period_seconds,
        q.total_questions,
        q.marks_per_question,
        q.total_marks,
@@ -200,6 +235,9 @@ async function listPublishedQuizzesForStudent(studentId) {
       title: row.title,
       description: row.description,
       duration_minutes: row.duration_minutes,
+      timer_mode: row.timer_mode === 'per_question' ? 'per_question' : 'overall',
+      per_question_seconds: Number(row.per_question_seconds) || DEFAULT_PER_QUESTION_SECONDS,
+      review_period_seconds: Number(row.review_period_seconds) || DEFAULT_REVIEW_PERIOD_SECONDS,
       total_questions: row.total_questions,
       total_marks: row.total_marks,
       max_attempts: maxAttempts,
@@ -229,7 +267,8 @@ async function getQuizDetailsForStudent(studentId, quizId) {
 
   return withTransaction(async (client) => {
     const quiz = await queryOne(
-      `SELECT id, title, description, duration_minutes, total_questions,
+      `SELECT id, title, description, duration_minutes, timer_mode,
+              per_question_seconds, review_period_seconds, total_questions,
               marks_per_question, total_marks, status, allow_multiple_attempts, max_attempts,
               results_released
        FROM quizzes
@@ -242,7 +281,7 @@ async function getQuizDetailsForStudent(studentId, quizId) {
     }
 
     let latestAttempt = await queryOne(
-      `SELECT id, student_id, quiz_id, started_at, expires_at, submitted_at, score, status, violation_count
+      `SELECT ${ATTEMPT_SELECT_COLUMNS}
        FROM exam_attempts
        WHERE student_id = $1 AND quiz_id = $2
        ORDER BY id DESC
@@ -252,13 +291,9 @@ async function getQuizDetailsForStudent(studentId, quizId) {
       client
     );
 
-    if (latestAttempt && latestAttempt.status === 'in_progress' && isAttemptExpired(latestAttempt)) {
-      latestAttempt = await gradeAndFinalizeAttempt(
-        latestAttempt.id,
-        'auto_submitted',
-        new Date().toISOString(),
-        client
-      );
+    if (latestAttempt && latestAttempt.status === 'in_progress') {
+      const reconciled = await reconcileAttemptLifecycleTx(latestAttempt.id, client);
+      latestAttempt = reconciled.attempt;
     }
 
     const maxAttempts = quiz.max_attempts || 1;
@@ -280,6 +315,9 @@ async function getQuizDetailsForStudent(studentId, quizId) {
         title: quiz.title,
         description: quiz.description,
         duration_minutes: quiz.duration_minutes,
+        timer_mode: quiz.timer_mode === 'per_question' ? 'per_question' : 'overall',
+        per_question_seconds: Number(quiz.per_question_seconds) || DEFAULT_PER_QUESTION_SECONDS,
+        review_period_seconds: Number(quiz.review_period_seconds) || DEFAULT_REVIEW_PERIOD_SECONDS,
         total_questions: quiz.total_questions,
         total_marks: quiz.total_marks,
         max_attempts: maxAttempts,
@@ -309,7 +347,8 @@ async function startOrResumeQuizAttempt(studentId, quizId) {
   const runAttemptTx = async () =>
     withTransaction(async (client) => {
       const quiz = await queryOne(
-        `SELECT id, title, description, duration_minutes, total_questions,
+        `SELECT id, title, description, duration_minutes, timer_mode,
+                per_question_seconds, review_period_seconds, total_questions,
                 marks_per_question, total_marks, status, allow_multiple_attempts, max_attempts,
                 results_released
          FROM quizzes
@@ -323,7 +362,7 @@ async function startOrResumeQuizAttempt(studentId, quizId) {
 
       const maxAttempts = quiz.max_attempts || 1;
       const existing = await queryOne(
-        `SELECT id, student_id, quiz_id, started_at, expires_at, submitted_at, score, status, violation_count
+        `SELECT ${ATTEMPT_SELECT_COLUMNS}
          FROM exam_attempts
          WHERE student_id = $1 AND quiz_id = $2
          ORDER BY id DESC
@@ -335,13 +374,11 @@ async function startOrResumeQuizAttempt(studentId, quizId) {
 
       if (existing) {
         if (existing.status === 'in_progress') {
-          if (isAttemptExpired(existing)) {
-            const finalized = await gradeAndFinalizeAttempt(
-              existing.id,
-              'auto_submitted',
-              new Date().toISOString(),
-              client
-            );
+          await assignAttemptQuestions(existing.id, client);
+          const reconciled = await reconcileAttemptLifecycleTx(existing.id, client);
+          const activeAttempt = reconciled.attempt;
+
+          if (reconciled.autoSubmitted || activeAttempt.status !== 'in_progress') {
             const compRow = await queryOne(
               `SELECT COUNT(*)::int AS count
                FROM exam_attempts
@@ -352,14 +389,13 @@ async function startOrResumeQuizAttempt(studentId, quizId) {
             if (compRow.count >= maxAttempts) {
               return {
                 mode: 'expired_finalized',
-                attemptPayload: await formatAttemptResponse(finalized, quiz, false, client),
+                attemptPayload: await formatAttemptResponse(activeAttempt, quiz, false, client),
               };
             }
           } else {
-            await assignAttemptQuestions(existing.id, client);
             return {
               mode: 'resumed',
-              attemptPayload: await formatAttemptResponse(existing, quiz, true, client),
+              attemptPayload: await formatAttemptResponse(activeAttempt, quiz, true, client),
             };
           }
         } else {
@@ -381,20 +417,46 @@ async function startOrResumeQuizAttempt(studentId, quizId) {
       }
 
       const nowMs = Date.now();
-      const startedAtIso = new Date(nowMs).toISOString();
-      const expiresAtIso = new Date(
-        nowMs + quiz.duration_minutes * 60 * 1000
-      ).toISOString();
+      const timing = buildInitialAttemptTiming(quiz, quiz.total_questions, nowMs);
 
       const insertRes = await client.query(
-        `INSERT INTO exam_attempts (student_id, quiz_id, started_at, expires_at, status)
-         VALUES ($1, $2, $3, $4, 'in_progress')
-         RETURNING id, student_id, quiz_id, started_at, expires_at, submitted_at, score, status, violation_count`,
-        [studentId, id, startedAtIso, expiresAtIso]
+        `INSERT INTO exam_attempts (
+           student_id, quiz_id, started_at, expires_at, status,
+           timer_mode, per_question_seconds, review_period_seconds,
+           current_phase, current_question_order, phase_started_at, phase_expires_at,
+           review_started_at, review_expires_at
+         )
+         VALUES ($1, $2, $3, $4, 'in_progress', $5, $6, $7, $8, $9, $10, $11, $12, $13)
+         RETURNING ${ATTEMPT_SELECT_COLUMNS}`,
+        [
+          studentId,
+          id,
+          timing.startedAtIso,
+          timing.expiresAtIso,
+          timing.timerMode,
+          timing.perQuestionSeconds,
+          timing.reviewPeriodSeconds,
+          timing.currentPhase,
+          timing.currentQuestionOrder,
+          timing.phaseStartedAtIso,
+          timing.phaseExpiresAtIso,
+          timing.reviewStartedAtIso,
+          timing.reviewExpiresAtIso,
+        ]
       );
       const createdAttempt = insertRes.rows[0];
 
       await assignAttemptQuestions(createdAttempt.id, client);
+      if (timing.timerMode === 'per_question') {
+        await stampQuestionWindowTx(
+          client,
+          createdAttempt.id,
+          1,
+          toMs(timing.phaseStartedAtIso),
+          toMs(timing.phaseExpiresAtIso)
+        );
+      }
+
       return {
         mode: 'started',
         attemptPayload: await formatAttemptResponse(createdAttempt, quiz, true, client),
@@ -436,7 +498,7 @@ async function requireOwnedAttempt(studentId, attemptId, client, forUpdate = fal
 
   const lockSql = forUpdate ? ' FOR UPDATE' : '';
   const attempt = await queryOne(
-    `SELECT id, student_id, quiz_id, started_at, expires_at, submitted_at, score, status, violation_count
+    `SELECT ${ATTEMPT_SELECT_COLUMNS}
      FROM exam_attempts
      WHERE id = $1${lockSql}`,
     [id],
@@ -451,7 +513,8 @@ async function requireOwnedAttempt(studentId, attemptId, client, forUpdate = fal
   }
 
   const quiz = await queryOne(
-    `SELECT id, title, description, duration_minutes, total_questions,
+    `SELECT id, title, description, duration_minutes, timer_mode,
+            per_question_seconds, review_period_seconds, total_questions,
             marks_per_question, total_marks, status, allow_multiple_attempts, max_attempts,
             results_released
      FROM quizzes
@@ -472,13 +535,9 @@ async function getAttemptStateForStudent(studentId, attemptId) {
     );
 
     let attempt = initialAttempt;
-    if (attempt.status === 'in_progress' && isAttemptExpired(attempt)) {
-      attempt = await gradeAndFinalizeAttempt(
-        attempt.id,
-        'auto_submitted',
-        new Date().toISOString(),
-        client
-      );
+    if (attempt.status === 'in_progress') {
+      const reconciled = await reconcileAttemptLifecycleTx(attempt.id, client);
+      attempt = reconciled.attempt;
     }
 
     return formatAttemptResponse(
@@ -526,9 +585,9 @@ function validateSelectedOptionForAssignedQuestion(assignedRow, rawAnswer) {
 
 async function saveStudentAnswer(studentId, attemptId, questionId, selectedAnswer) {
   return withTransaction(async (client) => {
-    const { attempt, quiz } = await requireOwnedAttempt(studentId, attemptId, client, true);
+    const { attempt: initialAttempt, quiz } = await requireOwnedAttempt(studentId, attemptId, client, true);
 
-    if (attempt.status === 'cancelled') {
+    if (initialAttempt.status === 'cancelled') {
       throw createExamError(
         'Your examination has been cancelled because of repeated violations.',
         409,
@@ -536,7 +595,7 @@ async function saveStudentAnswer(studentId, attemptId, questionId, selectedAnswe
       );
     }
 
-    if (attempt.status !== 'in_progress') {
+    if (initialAttempt.status !== 'in_progress') {
       throw createExamError(
         'This exam attempt has already been submitted.',
         409,
@@ -544,13 +603,10 @@ async function saveStudentAnswer(studentId, attemptId, questionId, selectedAnswe
       );
     }
 
-    if (isAttemptExpired(attempt)) {
-      await gradeAndFinalizeAttempt(
-        attempt.id,
-        'auto_submitted',
-        new Date().toISOString(),
-        client
-      );
+    const reconciled = await reconcileAttemptLifecycleTx(initialAttempt.id, client);
+    const attempt = reconciled.attempt;
+
+    if (reconciled.autoSubmitted || attempt.status !== 'in_progress') {
       throw createExamError(
         'Exam time has expired. Your attempt has been automatically submitted.',
         409,
@@ -564,7 +620,7 @@ async function saveStudentAnswer(studentId, attemptId, questionId, selectedAnswe
     }
 
     const assignedRow = await queryOne(
-      `SELECT eaq.option_order, q.option_a, q.option_b, q.option_c, q.option_d
+      `SELECT eaq.question_order, eaq.option_order, q.option_a, q.option_b, q.option_c, q.option_d
        FROM exam_attempt_questions eaq
        INNER JOIN questions q ON q.id = eaq.question_id
        WHERE eaq.attempt_id = $1 AND eaq.question_id = $2`,
@@ -576,6 +632,25 @@ async function saveStudentAnswer(studentId, attemptId, questionId, selectedAnswe
         'This question is not assigned to your exam attempt.',
         403
       );
+    }
+
+    if (attempt.timer_mode === 'per_question' && attempt.current_phase === 'question') {
+      const assignedOrder = Number(assignedRow.question_order);
+      const activeOrder = Number(attempt.current_question_order || 1);
+      if (assignedOrder < activeOrder) {
+        throw createExamError(
+          'Previous questions are locked until the Review Period begins.',
+          409,
+          'QUESTION_PHASE_LOCKED'
+        );
+      }
+      if (assignedOrder > activeOrder) {
+        throw createExamError(
+          'You cannot skip ahead to a future question before its timer starts.',
+          409,
+          'QUESTION_NOT_YET_AVAILABLE'
+        );
+      }
     }
 
     const answer = validateSelectedOptionForAssignedQuestion(
@@ -595,34 +670,258 @@ async function saveStudentAnswer(studentId, attemptId, questionId, selectedAnswe
       client
     );
 
+    const activeDeadlineIso =
+      attempt.timer_mode === 'per_question'
+        ? toIso(attempt.phase_expires_at || attempt.expires_at)
+        : toIso(attempt.expires_at);
+
     return {
       id: savedRow ? savedRow.id : null,
       student_id: attempt.student_id,
       quiz_id: quiz ? quiz.id : attempt.quiz_id,
       attempt_id: attempt.id,
       question_id: qId,
+      question_order: Number(assignedRow.question_order),
       selected_answer: answer,
       is_answered: true,
       answered_at: savedRow ? toIso(savedRow.answered_at) : answeredAtIso,
+      current_phase: attempt.current_phase,
+      current_question_order: Number(attempt.current_question_order || 1),
       remaining_seconds: computeRemainingSeconds(attempt.expires_at),
+      phase_remaining_seconds: computeRemainingSeconds(activeDeadlineIso),
+    };
+  });
+}
+
+async function advanceAttemptQuestion(
+  studentId,
+  attemptId,
+  { fromQuestionOrder = null, questionId = null, selectedAnswer = null } = {}
+) {
+  return withTransaction(async (client) => {
+    const { attempt: initialAttempt, quiz } = await requireOwnedAttempt(
+      studentId,
+      attemptId,
+      client,
+      true
+    );
+
+    if (initialAttempt.status === 'cancelled') {
+      throw createExamError(
+        'Your examination has been cancelled because of repeated violations.',
+        409,
+        'ATTEMPT_CANCELLED'
+      );
+    }
+
+    if (initialAttempt.status !== 'in_progress') {
+      return {
+        alreadyFinalized: true,
+        alreadyAdvanced: true,
+        attempt: await formatAttemptResponse(initialAttempt, quiz, false, client),
+      };
+    }
+
+    const nowMs = Date.now();
+    const reconciled = await reconcileAttemptLifecycleTx(initialAttempt.id, client, nowMs);
+    const attempt = reconciled.attempt;
+
+    if (reconciled.autoSubmitted || attempt.status !== 'in_progress') {
+      return {
+        alreadyFinalized: true,
+        alreadyAdvanced: true,
+        attempt: await formatAttemptResponse(attempt, quiz, false, client),
+      };
+    }
+
+    if (attempt.timer_mode !== 'per_question') {
+      throw createExamError(
+        'Question advancing is only available for per-question timed quizzes.',
+        400,
+        'INVALID_TIMER_MODE'
+      );
+    }
+
+    const expectedOrder =
+      fromQuestionOrder !== null && fromQuestionOrder !== undefined && String(fromQuestionOrder).trim() !== ''
+        ? Number.parseInt(fromQuestionOrder, 10)
+        : Number(attempt.current_question_order || 1);
+
+    if (!Number.isInteger(expectedOrder) || expectedOrder < 1) {
+      throw createExamError('Invalid from_question_order.', 400);
+    }
+
+    if (
+      attempt.current_phase !== 'question' ||
+      Number(attempt.current_question_order) !== expectedOrder
+    ) {
+      return {
+        alreadyFinalized: false,
+        alreadyAdvanced: true,
+        attempt: await formatAttemptResponse(attempt, quiz, true, client),
+      };
+    }
+
+    const currentRow = await queryOne(
+      `SELECT eaq.question_id, eaq.question_order, eaq.option_order,
+              q.option_a, q.option_b, q.option_c, q.option_d
+       FROM exam_attempt_questions eaq
+       INNER JOIN questions q ON q.id = eaq.question_id
+       WHERE eaq.attempt_id = $1 AND eaq.question_order = $2`,
+      [attempt.id, expectedOrder],
+      client
+    );
+    if (!currentRow) {
+      throw createExamError('Current question record not found.', 404);
+    }
+
+    if (
+      selectedAnswer !== null &&
+      selectedAnswer !== undefined &&
+      String(selectedAnswer).trim() !== ''
+    ) {
+      const parsedQid =
+        questionId !== null && questionId !== undefined && String(questionId).trim() !== ''
+          ? Number.parseInt(questionId, 10)
+          : currentRow.question_id;
+      if (parsedQid !== currentRow.question_id) {
+        throw createExamError(
+          'Provided question_id does not match the active question.',
+          409,
+          'QUESTION_MISMATCH'
+        );
+      }
+      const validAns = validateSelectedOptionForAssignedQuestion(currentRow, selectedAnswer);
+      await client.query(
+        `INSERT INTO student_answers (attempt_id, question_id, selected_answer, answered_at)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT(attempt_id, question_id) DO UPDATE SET
+           selected_answer = EXCLUDED.selected_answer,
+           answered_at = EXCLUDED.answered_at`,
+        [attempt.id, currentRow.question_id, validAns, new Date(nowMs).toISOString()]
+      );
+    }
+
+    const savedAnsRow = await queryOne(
+      `SELECT selected_answer
+       FROM student_answers
+       WHERE attempt_id = $1 AND question_id = $2`,
+      [attempt.id, currentRow.question_id],
+      client
+    );
+    if (!savedAnsRow || !savedAnsRow.selected_answer) {
+      throw createExamError(
+        'Select an answer before proceeding early, or wait for the 60-second timer to advance automatically.',
+        409,
+        'ANSWER_REQUIRED_TO_ADVANCE'
+      );
+    }
+
+    const countRow = await queryOne(
+      'SELECT COUNT(*)::int AS cnt FROM exam_attempt_questions WHERE attempt_id = $1',
+      [attempt.id],
+      client
+    );
+    const totalQuestions = Math.max(
+      1,
+      Number(countRow ? countRow.cnt : 0) || Number(quiz ? quiz.total_questions : 1)
+    );
+    const perQMs =
+      Math.max(1, Number(attempt.per_question_seconds) || DEFAULT_PER_QUESTION_SECONDS) * 1000;
+    const revMs =
+      Math.max(1, Number(attempt.review_period_seconds) || DEFAULT_REVIEW_PERIOD_SECONDS) * 1000;
+
+    await markQuestionCompletedTx(client, attempt.id, expectedOrder, nowMs);
+
+    let nextPhase = 'question';
+    let nextOrder = expectedOrder;
+    const nextStartIso = new Date(nowMs).toISOString();
+    let nextPhaseExpMs;
+    let nextRevStartedIso = null;
+    let nextRevExpiresIso = null;
+    let nextExpiresMs;
+
+    if (expectedOrder < totalQuestions) {
+      nextOrder = expectedOrder + 1;
+      nextPhaseExpMs = nowMs + perQMs;
+      await stampQuestionWindowTx(client, attempt.id, nextOrder, nowMs, nextPhaseExpMs);
+      nextExpiresMs = computeAttemptTotalCeilingMs(
+        nextPhaseExpMs,
+        nextOrder,
+        totalQuestions,
+        perQMs,
+        revMs
+      );
+    } else {
+      nextPhase = 'review';
+      nextPhaseExpMs = nowMs + revMs;
+      nextRevStartedIso = nextStartIso;
+      nextRevExpiresIso = new Date(nextPhaseExpMs).toISOString();
+      nextExpiresMs = nextPhaseExpMs;
+    }
+
+    const updated = await queryOne(
+      `UPDATE exam_attempts
+       SET current_phase = $1,
+           current_question_order = $2,
+           phase_started_at = $3,
+           phase_expires_at = $4,
+           review_started_at = $5,
+           review_expires_at = $6,
+           expires_at = $7
+       WHERE id = $8
+       RETURNING ${ATTEMPT_SELECT_COLUMNS}`,
+      [
+        nextPhase,
+        nextOrder,
+        nextStartIso,
+        new Date(nextPhaseExpMs).toISOString(),
+        nextRevStartedIso,
+        nextRevExpiresIso,
+        new Date(nextExpiresMs).toISOString(),
+        attempt.id,
+      ],
+      client
+    );
+
+    return {
+      alreadyFinalized: false,
+      alreadyAdvanced: false,
+      attempt: await formatAttemptResponse(updated, quiz, true, client),
     };
   });
 }
 
 async function submitStudentAttempt(studentId, attemptId, answers = []) {
   return withTransaction(async (client) => {
-    const { attempt, quiz } = await requireOwnedAttempt(studentId, attemptId, client, true);
+    const { attempt: initialAttempt, quiz } = await requireOwnedAttempt(studentId, attemptId, client, true);
 
-    if (attempt.status !== 'in_progress') {
+    if (initialAttempt.status !== 'in_progress') {
+      return {
+        alreadySubmitted: true,
+        attempt: await formatAttemptResponse(initialAttempt, quiz, false, client),
+      };
+    }
+
+    const reconciled = await reconcileAttemptLifecycleTx(initialAttempt.id, client);
+    const attempt = reconciled.attempt;
+
+    if (reconciled.autoSubmitted || attempt.status !== 'in_progress') {
       return {
         alreadySubmitted: true,
         attempt: await formatAttemptResponse(attempt, quiz, false, client),
       };
     }
 
-    const expired = isAttemptExpired(attempt);
+    if (attempt.timer_mode === 'per_question' && attempt.current_phase !== 'review') {
+      throw createExamError(
+        'Manual submission is unlocked once you reach the Review Period.',
+        409,
+        'REVIEW_PHASE_REQUIRED'
+      );
+    }
 
-    if (Array.isArray(answers) && answers.length > 0 && !expired) {
+    if (Array.isArray(answers) && answers.length > 0) {
       for (const item of answers) {
         const qId = Number.parseInt(item && item.question_id, 10);
         const ans = String((item && item.selected_answer) ?? '')
@@ -660,10 +959,9 @@ async function submitStudentAttempt(studentId, attemptId, answers = []) {
       }
     }
 
-    const finalStatus = expired ? 'auto_submitted' : 'submitted';
     const finalized = await gradeAndFinalizeAttempt(
       attempt.id,
-      finalStatus,
+      'submitted',
       new Date().toISOString(),
       client
     );
@@ -677,9 +975,9 @@ async function submitStudentAttempt(studentId, attemptId, answers = []) {
 
 async function getAssignedQuestionsForAttempt(studentId, attemptId) {
   return withTransaction(async (client) => {
-    const { attempt } = await requireOwnedAttempt(studentId, attemptId, client, true);
+    const { attempt: initialAttempt } = await requireOwnedAttempt(studentId, attemptId, client, true);
 
-    if (attempt.status === 'cancelled') {
+    if (initialAttempt.status === 'cancelled') {
       throw createExamError(
         'Your examination has been cancelled because of repeated violations.',
         409,
@@ -687,7 +985,7 @@ async function getAssignedQuestionsForAttempt(studentId, attemptId) {
       );
     }
 
-    if (attempt.status !== 'in_progress') {
+    if (initialAttempt.status !== 'in_progress') {
       throw createExamError(
         'This exam attempt has already been submitted.',
         409,
@@ -695,13 +993,10 @@ async function getAssignedQuestionsForAttempt(studentId, attemptId) {
       );
     }
 
-    if (isAttemptExpired(attempt)) {
-      await gradeAndFinalizeAttempt(
-        attempt.id,
-        'auto_submitted',
-        new Date().toISOString(),
-        client
-      );
+    const reconciled = await reconcileAttemptLifecycleTx(initialAttempt.id, client);
+    const attempt = reconciled.attempt;
+
+    if (reconciled.autoSubmitted || attempt.status !== 'in_progress') {
       throw createExamError(
         'Exam time has expired. Your attempt has been automatically submitted.',
         409,
@@ -709,10 +1004,27 @@ async function getAssignedQuestionsForAttempt(studentId, attemptId) {
       );
     }
 
+    const isQuestionPhase =
+      attempt.timer_mode === 'per_question' && attempt.current_phase === 'question';
+    const currentOrder = Math.max(1, Number(attempt.current_question_order) || 1);
+
+    const questions = await getStudentAttemptQuestions(
+      attempt.id,
+      client,
+      isQuestionPhase ? { questionOrder: currentOrder } : {}
+    );
+
     return {
       attempt_id: attempt.id,
       quiz_id: attempt.quiz_id,
-      questions: await getStudentAttemptQuestions(attempt.id, client),
+      timer_mode: attempt.timer_mode === 'per_question' ? 'per_question' : 'overall',
+      current_phase: attempt.current_phase,
+      current_question_order: currentOrder,
+      questions,
+      question_progress:
+        attempt.timer_mode === 'per_question'
+          ? await getPerQuestionProgressSummary(attempt.id, currentOrder, client)
+          : undefined,
     };
   });
 }
@@ -725,5 +1037,6 @@ module.exports = {
   getAttemptStateForStudent,
   getAssignedQuestionsForAttempt,
   saveStudentAnswer,
+  advanceAttemptQuestion,
   submitStudentAttempt,
 };

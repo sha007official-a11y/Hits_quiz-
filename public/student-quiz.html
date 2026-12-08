@@ -97,12 +97,14 @@
               <span id="examFullscreenStatus" class="timer-note" style="color: #475569;">Checking fullscreen</span>
             </div>
             <div id="examTimerBadge" class="timer-badge" aria-live="polite">
-              <span class="timer-label">Time Remaining</span>
+              <span id="examTimerLabel" class="timer-label">Time Remaining</span>
               <strong id="examTimerDisplay" class="timer-value">00:00</strong>
               <span id="examTimerStatus" class="timer-note">Server-synchronized</span>
             </div>
           </div>
         </div>
+
+        <div id="examPhaseBanner" class="exam-phase-banner" role="status" aria-live="polite" hidden></div>
 
         <div id="examRestrictionNotice" class="form-alert alert-info exam-restriction-notice" role="status" aria-live="polite" hidden></div>
 
@@ -118,7 +120,10 @@
         <div class="exam-workspace">
           <div class="exam-main-panel">
             <div class="exam-question-header">
-              <span id="examQuestionCounter" class="exam-question-counter">Question 1 of 1</span>
+              <div>
+                <span id="examQuestionCounter" class="exam-question-counter">Question 1 of 1</span>
+                <p id="examQuestionSubhint" class="exam-question-subhint" hidden></p>
+              </div>
               <span id="examQuestionMarks" class="exam-question-marks">1 Mark</span>
             </div>
 

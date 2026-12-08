@@ -1,9 +1,11 @@
 const { queryAll, queryOne } = require('../config/database');
+const { finalizeAllExpiredAttemptsTx } = require('./examTimerService');
 
 /**
  * Returns genuine PostgreSQL counts and non-PII recent activity for the admin dashboard.
  */
 async function getAdminDashboardSummary() {
+  await finalizeAllExpiredAttemptsTx();
   const [countsRow, recentQuizzes, recentAttempts] = await Promise.all([
     queryOne(
       `SELECT

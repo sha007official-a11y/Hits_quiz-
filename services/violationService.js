@@ -1,5 +1,6 @@
 const { queryAll, withTransaction } = require('../config/database');
 const { evaluateAndFinalizeAttemptTx } = require('./resultEvaluationService');
+const { reconcileAttemptLifecycleTx } = require('./examTimerService');
 
 const MAX_CONFIRMED_VIOLATIONS = 2;
 const DUPLICATE_EVENT_WINDOW_MS = 3000;
@@ -78,17 +79,20 @@ async function recordAttemptViolation(studentId, attemptId, payload = {}) {
       };
     }
 
-    if (isExpired(attempt, nowMs)) {
-      const finalized = await evaluateAndFinalizeAttemptTx(id, 'auto_submitted', nowIso, client);
-      return {
-        counted: false,
-        ignored: true,
-        alreadyFinalized: true,
-        cancelled: false,
-        violation_count: attempt.violation_count || 0,
-        max_violations: MAX_CONFIRMED_VIOLATIONS,
-        attempt_status: finalized.attempt.status,
-      };
+    if (attempt.status === 'in_progress') {
+      const reconciled = await reconcileAttemptLifecycleTx(id, client, nowMs);
+      if (reconciled.autoSubmitted || reconciled.attempt.status !== 'in_progress') {
+        const finalizedAttempt = reconciled.attempt;
+        return {
+          counted: false,
+          ignored: true,
+          alreadyFinalized: true,
+          cancelled: finalizedAttempt.status === 'cancelled',
+          violation_count: finalizedAttempt.violation_count || 0,
+          max_violations: MAX_CONFIRMED_VIOLATIONS,
+          attempt_status: finalizedAttempt.status,
+        };
+      }
     }
 
     const violationType = ALLOWED_VIOLATION_TYPES.has(String(rawType || '').trim())

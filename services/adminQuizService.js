@@ -1,5 +1,15 @@
 const { queryAll, queryOne, query, withTransaction } = require('../config/database');
 const { validateQuestionCount } = require('./quizDistributionService');
+const {
+  VALID_TIMER_MODES,
+  DEFAULT_PER_QUESTION_SECONDS,
+  MIN_PER_QUESTION_SECONDS,
+  MAX_PER_QUESTION_SECONDS,
+  DEFAULT_REVIEW_PERIOD_SECONDS,
+  MIN_REVIEW_PERIOD_SECONDS,
+  MAX_REVIEW_PERIOD_SECONDS,
+  finalizeAllExpiredAttemptsTx,
+} = require('./examTimerService');
 
 const VALID_STATUSES = new Set(['draft', 'published', 'closed']);
 
@@ -21,6 +31,9 @@ const LIST_ADMIN_QUIZZES_SQL = `
     q.title,
     q.description,
     q.duration_minutes,
+    q.timer_mode,
+    q.per_question_seconds,
+    q.review_period_seconds,
     q.total_questions,
     q.marks_per_question,
     q.total_marks,
@@ -61,9 +74,10 @@ const LIST_ADMIN_QUIZZES_SQL = `
   FROM quizzes q
 `;
 
-function createQuizError(message, status = 400) {
+function createQuizError(message, status = 400, code = undefined) {
   const err = new Error(message);
   err.status = status;
+  if (code) err.code = code;
   return err;
 }
 
@@ -239,10 +253,86 @@ function calculateTotalMarks(poolRows, totalQuestions, marksPerQuestion, request
   return Math.max(totalQuestions, Math.round(avgMarks * totalQuestions));
 }
 
+function resolveTimerConfiguration(payload, totalQuestions) {
+  const hasPerQuestionInput =
+    payload.per_question_seconds !== undefined &&
+    payload.per_question_seconds !== null &&
+    String(payload.per_question_seconds).trim() !== '';
+  const hasReviewInput =
+    payload.review_period_seconds !== undefined &&
+    payload.review_period_seconds !== null &&
+    String(payload.review_period_seconds).trim() !== '';
+  const hasDurationInput =
+    payload.duration_minutes !== undefined &&
+    payload.duration_minutes !== null &&
+    String(payload.duration_minutes).trim() !== '';
+
+  let timerMode;
+  if (payload.timer_mode !== undefined && payload.timer_mode !== null && String(payload.timer_mode).trim() !== '') {
+    timerMode = String(payload.timer_mode).trim().toLowerCase();
+    if (!VALID_TIMER_MODES.has(timerMode)) {
+      throw createQuizError('Invalid timer_mode. Allowed: per_question, overall.');
+    }
+  } else if (!hasPerQuestionInput && !hasReviewInput && hasDurationInput) {
+    // Preserve backward compatibility for API callers specifying duration_minutes only
+    timerMode = 'overall';
+  } else {
+    timerMode = 'per_question';
+  }
+
+  let perQuestionSeconds = DEFAULT_PER_QUESTION_SECONDS;
+  if (hasPerQuestionInput) {
+    perQuestionSeconds = Number(payload.per_question_seconds);
+  }
+  if (
+    !Number.isInteger(perQuestionSeconds) ||
+    perQuestionSeconds < MIN_PER_QUESTION_SECONDS ||
+    perQuestionSeconds > MAX_PER_QUESTION_SECONDS
+  ) {
+    throw createQuizError(
+      `Time per question must be a whole number between ${MIN_PER_QUESTION_SECONDS} and ${MAX_PER_QUESTION_SECONDS} seconds.`
+    );
+  }
+
+  let reviewPeriodSeconds = DEFAULT_REVIEW_PERIOD_SECONDS;
+  if (hasReviewInput) {
+    reviewPeriodSeconds = Number(payload.review_period_seconds);
+  }
+  if (
+    !Number.isInteger(reviewPeriodSeconds) ||
+    reviewPeriodSeconds < MIN_REVIEW_PERIOD_SECONDS ||
+    reviewPeriodSeconds > MAX_REVIEW_PERIOD_SECONDS
+  ) {
+    throw createQuizError(
+      `Review period must be a whole number between ${MIN_REVIEW_PERIOD_SECONDS} and ${MAX_REVIEW_PERIOD_SECONDS} seconds.`
+    );
+  }
+
+  let durationMinutes;
+  if (timerMode === 'overall') {
+    durationMinutes = Number(payload.duration_minutes);
+    if (!Number.isInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 600) {
+      throw createQuizError('Quiz duration must be an integer between 1 and 600 minutes.');
+    }
+  } else {
+    const safeQs = Number.isInteger(totalQuestions) && totalQuestions > 0 ? totalQuestions : 1;
+    durationMinutes = Math.max(
+      1,
+      Math.ceil((safeQs * perQuestionSeconds + reviewPeriodSeconds) / 60)
+    );
+  }
+
+  return {
+    timerMode,
+    perQuestionSeconds,
+    reviewPeriodSeconds,
+    durationMinutes,
+  };
+}
+
 async function validateAndNormalizeQuizPayload(payload) {
   const title = String(payload.title ?? '').trim();
   const description = String(payload.description ?? '').trim();
-  const durationMinutes = Number(payload.duration_minutes);
   const totalQuestions = Number(payload.total_questions);
   const marksPerQuestion = parseOptionalPositiveInt(
     payload.marks_per_question,
@@ -263,9 +353,6 @@ async function validateAndNormalizeQuizPayload(payload) {
   if (title.length > 200) {
     throw createQuizError('Quiz title must not exceed 200 characters.');
   }
-  if (!Number.isInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 600) {
-    throw createQuizError('Quiz duration must be an integer between 1 and 600 minutes.');
-  }
   if (!Number.isInteger(totalQuestions) || totalQuestions < 1) {
     throw createQuizError('Number of questions per student must be at least 1.');
   }
@@ -275,6 +362,8 @@ async function validateAndNormalizeQuizPayload(payload) {
   if (!VALID_STATUSES.has(status)) {
     throw createQuizError('Invalid quiz status. Allowed: draft, published, closed.');
   }
+
+  const timerCfg = resolveTimerConfiguration(payload, totalQuestions);
 
   const { poolRows, selectedSetIds } = await resolveQuestionPool({
     questionIds: payload.question_ids,
@@ -305,7 +394,10 @@ async function validateAndNormalizeQuizPayload(payload) {
   return {
     title,
     description,
-    durationMinutes,
+    durationMinutes: timerCfg.durationMinutes,
+    timerMode: timerCfg.timerMode,
+    perQuestionSeconds: timerCfg.perQuestionSeconds,
+    reviewPeriodSeconds: timerCfg.reviewPeriodSeconds,
     totalQuestions,
     marksPerQuestion,
     totalMarks,
@@ -331,14 +423,17 @@ async function createQuizFromBank(payload) {
   const quizId = await withTransaction(async (client) => {
     const res = await client.query(
       `INSERT INTO quizzes (
-         title, description, duration_minutes, total_questions,
-         marks_per_question, total_marks, status, allow_multiple_attempts, max_attempts
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         title, description, duration_minutes, timer_mode, per_question_seconds, review_period_seconds,
+         total_questions, marks_per_question, total_marks, status, allow_multiple_attempts, max_attempts
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
        RETURNING id`,
       [
         cfg.title,
         cfg.description,
         cfg.durationMinutes,
+        cfg.timerMode,
+        cfg.perQuestionSeconds,
+        cfg.reviewPeriodSeconds,
         cfg.totalQuestions,
         cfg.marksPerQuestion,
         cfg.totalMarks,
@@ -369,6 +464,7 @@ async function createQuizFromBank(payload) {
 }
 
 async function listAdminQuizzes() {
+  await finalizeAllExpiredAttemptsTx();
   const rows = await queryAll(
     `${LIST_ADMIN_QUIZZES_SQL} ORDER BY q.created_at DESC, q.id DESC`
   );
@@ -381,6 +477,7 @@ async function getAdminQuizDetails(quizId) {
     throw createQuizError('Invalid quiz ID.');
   }
 
+  await finalizeAllExpiredAttemptsTx(null, id);
   const quiz = await getAdminQuizRow(id);
   if (!quiz) {
     throw createQuizError('Quiz not found.', 404);
@@ -444,6 +541,8 @@ async function updateDraftQuiz(quizId, payload) {
     throw createQuizError('Quiz not found.', 404);
   }
 
+  await finalizeAllExpiredAttemptsTx(null, id);
+
   const activeRow = await queryOne(
     "SELECT COUNT(*)::int AS count FROM exam_attempts WHERE quiz_id = $1 AND status = 'in_progress'",
     [id]
@@ -470,17 +569,23 @@ async function updateDraftQuiz(quizId, payload) {
        SET title = $1,
            description = $2,
            duration_minutes = $3,
-           total_questions = $4,
-           marks_per_question = $5,
-           total_marks = $6,
-           status = $7,
-           allow_multiple_attempts = $8,
-           max_attempts = $9
-       WHERE id = $10`,
+           timer_mode = $4,
+           per_question_seconds = $5,
+           review_period_seconds = $6,
+           total_questions = $7,
+           marks_per_question = $8,
+           total_marks = $9,
+           status = $10,
+           allow_multiple_attempts = $11,
+           max_attempts = $12
+       WHERE id = $13`,
       [
         cfg.title,
         cfg.description,
         cfg.durationMinutes,
+        cfg.timerMode,
+        cfg.perQuestionSeconds,
+        cfg.reviewPeriodSeconds,
         cfg.totalQuestions,
         cfg.marksPerQuestion,
         cfg.totalMarks,
@@ -531,6 +636,7 @@ async function updateQuizStatus(quizId, nextStatus) {
   }
 
   if (status === 'draft' && quiz.status === 'published') {
+    await finalizeAllExpiredAttemptsTx(null, id);
     const activeRow = await queryOne(
       "SELECT COUNT(*)::int AS count FROM exam_attempts WHERE quiz_id = $1 AND status = 'in_progress'",
       [id]
@@ -585,6 +691,102 @@ async function deleteDraftQuiz(quizId) {
   return { deletedId: id, title: quiz.title };
 }
 
+/**
+ * Permanently deletes a quiz (draft, published, or closed) and all quiz-specific records
+ * inside an atomic transaction while preserving shared Question Bank questions and student accounts.
+ */
+async function deleteQuizPermanently(quizId, { confirmTitle } = {}) {
+  const id = Number.parseInt(quizId, 10);
+  if (!Number.isInteger(id) || id < 1) {
+    throw createQuizError('Invalid quiz ID.');
+  }
+
+  return withTransaction(async (client) => {
+    const quiz = await queryOne(
+      'SELECT id, title, status FROM quizzes WHERE id = $1 FOR UPDATE',
+      [id],
+      client
+    );
+    if (!quiz) {
+      throw createQuizError('Quiz not found.', 404);
+    }
+
+    const expectedTitle = String(quiz.title || '').trim();
+    const providedTitle = String(confirmTitle ?? '').trim();
+    if (!providedTitle || providedTitle !== expectedTitle) {
+      throw createQuizError(
+        `Confirmation failed. Please type the exact quiz name "${expectedTitle}" to permanently delete this quiz.`,
+        400,
+        'CONFIRM_TITLE_MISMATCH'
+      );
+    }
+
+    await finalizeAllExpiredAttemptsTx(client, id);
+
+    const activeRow = await queryOne(
+      "SELECT COUNT(*)::int AS count FROM exam_attempts WHERE quiz_id = $1 AND status = 'in_progress'",
+      [id],
+      client
+    );
+    if (activeRow && activeRow.count > 0) {
+      throw createQuizError(
+        `Cannot delete quiz "${expectedTitle}": ${activeRow.count} active student attempt(s) are currently in progress. Close the quiz or wait until active attempts conclude.`,
+        409,
+        'ACTIVE_ATTEMPTS_EXIST'
+      );
+    }
+
+    const attemptRows = await queryAll(
+      'SELECT id FROM exam_attempts WHERE quiz_id = $1 FOR UPDATE',
+      [id],
+      client
+    );
+    const attemptIds = attemptRows.map((r) => r.id);
+
+    const resultCountRow = await queryOne(
+      'SELECT COUNT(*)::int AS cnt FROM exam_results WHERE quiz_id = $1',
+      [id],
+      client
+    );
+    const deletedResultsCount = Number(resultCountRow ? resultCountRow.cnt : 0);
+
+    // Detach any legacy quiz_id links without ever deleting shared Question Bank rows
+    await client.query('UPDATE questions SET quiz_id = NULL WHERE quiz_id = $1', [id]);
+
+    if (attemptIds.length > 0) {
+      await client.query(
+        'DELETE FROM question_evaluations WHERE quiz_id = $1 OR attempt_id = ANY($2::int[])',
+        [id, attemptIds]
+      );
+      await client.query(
+        'DELETE FROM exam_results WHERE quiz_id = $1 OR attempt_id = ANY($2::int[])',
+        [id, attemptIds]
+      );
+      await client.query('DELETE FROM exam_violations WHERE attempt_id = ANY($1::int[])', [attemptIds]);
+      await client.query('DELETE FROM student_answers WHERE attempt_id = ANY($1::int[])', [attemptIds]);
+      await client.query('DELETE FROM exam_attempt_questions WHERE attempt_id = ANY($1::int[])', [
+        attemptIds,
+      ]);
+      await client.query('DELETE FROM exam_attempts WHERE quiz_id = $1', [id]);
+    } else {
+      await client.query('DELETE FROM question_evaluations WHERE quiz_id = $1', [id]);
+      await client.query('DELETE FROM exam_results WHERE quiz_id = $1', [id]);
+    }
+
+    await client.query('DELETE FROM quiz_questions WHERE quiz_id = $1', [id]);
+    await client.query('DELETE FROM quiz_question_sets WHERE quiz_id = $1', [id]);
+    await client.query('DELETE FROM quizzes WHERE id = $1', [id]);
+
+    return {
+      deletedId: id,
+      title: quiz.title,
+      previous_status: quiz.status,
+      deleted_attempts: attemptIds.length,
+      deleted_results: deletedResultsCount,
+    };
+  });
+}
+
 module.exports = {
   createQuizFromBank,
   listAdminQuizzes,
@@ -592,4 +794,5 @@ module.exports = {
   updateDraftQuiz,
   updateQuizStatus,
   deleteDraftQuiz,
+  deleteQuizPermanently,
 };
