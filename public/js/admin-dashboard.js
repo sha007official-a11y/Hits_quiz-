@@ -289,11 +289,41 @@ document.addEventListener('DOMContentLoaded', async () => {
   let pendingDeleteQuizTitle = '';
   let pendingDeleteQuizHasActive = false;
   let isDeletingQuiz = false;
+  const RESULTS_QUIZ_FILTER_STORAGE_KEY = 'hits_admin_results_quiz_filter';
   let cachedAdminQuizzes = [];
   let cachedAdminResults = [];
-  const selectedResultStudentIds = new Set();
+  const selectedResultKeys = new Set();
   let pendingResultsDeleteAction = null;
   let isDeletingResults = false;
+  let hasInitializedResultsQuizFilter = false;
+  let initialDashboardReady = false;
+  let resultsFetchSequence = 0;
+  let dashboardOverviewDirty = false;
+  let resultsViewDirty = false;
+  let questionSetsDirty = false;
+
+  function makeResultSelectionKey(quizId, studentId) {
+    const qId = Number(quizId);
+    const sId = Number(studentId);
+    if (!Number.isInteger(qId) || qId < 1 || !Number.isInteger(sId) || sId < 1) return '';
+    return `${qId}:${sId}`;
+  }
+
+  function getSavedResultsQuizFilterValue() {
+    try {
+      return window.sessionStorage.getItem(RESULTS_QUIZ_FILTER_STORAGE_KEY);
+    } catch {
+      return null;
+    }
+  }
+
+  function saveResultsQuizFilterValue(val) {
+    try {
+      window.sessionStorage.setItem(RESULTS_QUIZ_FILTER_STORAGE_KEY, String(val || ''));
+    } catch {
+      // Ignore storage access errors in restricted browser contexts
+    }
+  }
 
   function redirectToLogin() {
     window.location.replace('/admin-login.html');
@@ -329,17 +359,31 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     closeMobileSidebar();
 
-    if (resolvedView === 'student-management') {
+    if (resolvedView === 'dashboard') {
+      if (initialDashboardReady && dashboardOverviewDirty) {
+        dashboardOverviewDirty = false;
+        loadDashboardOverview();
+      }
+    } else if (resolvedView === 'question-bank') {
+      if (initialDashboardReady && questionSetsDirty) {
+        questionSetsDirty = false;
+        loadQuestionSets();
+      }
+    } else if (resolvedView === 'student-management') {
       if (focusTarget === 'search' && studentSearchInput) {
         studentSearchInput.focus();
       } else if (focusTarget === 'upload' && selectCsvBtn) {
         selectCsvBtn.focus();
       }
     } else if (resolvedView === 'manage-quizzes') {
-      loadAdminQuizzes();
+      if (initialDashboardReady) {
+        loadAdminQuizzes();
+      }
     } else if (resolvedView === 'results') {
-      loadAdminQuizzes();
-      loadAdminResults();
+      if (initialDashboardReady) {
+        resultsViewDirty = false;
+        loadAdminQuizzes().then(() => loadAdminResults());
+      }
     }
   }
 
@@ -850,6 +894,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (!ok) {
     return;
   }
+  initialDashboardReady = true;
 
   await Promise.allSettled([
     refreshStudentCount(),
@@ -857,8 +902,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     loadStudents(),
     loadStudentImportFiles(),
     loadQuestionBank(),
-    loadAdminQuizzes(),
-    loadAdminResults(),
+    loadAdminQuizzes().then(() => loadAdminResults()),
     refreshQuizPoolChecklist(),
   ]);
 
@@ -2275,28 +2319,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     activateView('create-quiz');
   }
 
-  async function loadAdminQuizzes() {
+  function renderAdminQuizzesRows(quizzes) {
     if (!manageQuizzesTableBody) return;
-    const response = await fetch('/api/admin/quizzes', {
-      method: 'GET',
-      credentials: 'same-origin',
-    });
-    if (response.status === 401) {
-      redirectToLogin();
-      return;
-    }
-    if (!response.ok) return;
-
-    const data = await response.json();
-    const quizzes = data.quizzes || [];
-    cachedAdminQuizzes = quizzes;
-
-    renderQuizReleaseControls(quizzes);
-    populateResultsQuizFilter(quizzes);
-    updateResultsBulkControls();
-
     manageQuizzesTableBody.replaceChildren();
-    if (quizzes.length === 0) {
+    if (!Array.isArray(quizzes) || quizzes.length === 0) {
       const tr = document.createElement('tr');
       const td = document.createElement('td');
       td.colSpan = 8;
@@ -2399,6 +2425,29 @@ document.addEventListener('DOMContentLoaded', async () => {
       tr.append(tdTitle, tdPerStudent, tdDur, tdMarks, tdAttempts, tdStatus, tdCreated, tdActions);
       manageQuizzesTableBody.appendChild(tr);
     });
+  }
+
+  async function loadAdminQuizzes() {
+    if (!manageQuizzesTableBody) return;
+    const response = await fetch('/api/admin/quizzes', {
+      method: 'GET',
+      credentials: 'same-origin',
+    });
+    if (response.status === 401) {
+      redirectToLogin();
+      return;
+    }
+    if (!response.ok) return;
+
+    const data = await response.json();
+    const quizzes = data.quizzes || [];
+    cachedAdminQuizzes = quizzes;
+
+    renderQuizReleaseControls(quizzes);
+    populateResultsQuizFilter(quizzes);
+    updateSelectedQuizBanner(quizzes);
+    updateResultsBulkControls();
+    renderAdminQuizzesRows(quizzes);
   }
 
   async function updateQuizStatusHandler(quizId, nextStatus) {
@@ -3337,7 +3386,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       clearBoxAlert(manageQuizzesAlert);
       isDeletingQuiz = true;
       confirmDeleteQuizBtn.disabled = true;
-      confirmDeleteQuizBtn.textContent = 'Deleting...';
+      confirmDeleteQuizBtn.textContent = 'Deleting quiz...';
+      if (cancelDeleteQuizBtn) cancelDeleteQuizBtn.disabled = true;
+      if (deleteQuizConfirmInput) deleteQuizConfirmInput.disabled = true;
 
       try {
         const deletedId = pendingDeleteQuizId;
@@ -3359,26 +3410,37 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (quizDetailsPanel) quizDetailsPanel.hidden = true;
         if (resultsQuizFilter && String(resultsQuizFilter.value) === String(deletedId)) {
           resultsQuizFilter.value = '';
+          saveResultsQuizFilterValue('');
         }
-        selectedResultStudentIds.clear();
+        selectedResultKeys.clear();
         if (deleteResultsConfirmBox) deleteResultsConfirmBox.hidden = true;
         pendingDeleteQuizId = null;
         pendingDeleteQuizTitle = '';
         pendingDeleteQuizHasActive = false;
         if (deleteQuizConfirmInput) deleteQuizConfirmInput.value = '';
         if (deleteQuizConfirmBox) deleteQuizConfirmBox.hidden = true;
+
+        cachedAdminQuizzes = cachedAdminQuizzes.filter((q) => Number(q.id) !== Number(deletedId));
+        cachedAdminResults = cachedAdminResults.filter((r) => Number(r.quiz_id) !== Number(deletedId));
+        renderAdminQuizzesRows(cachedAdminQuizzes);
+        renderQuizReleaseControls(cachedAdminQuizzes);
+        populateResultsQuizFilter(cachedAdminQuizzes);
+        updateSelectedQuizBanner(cachedAdminQuizzes);
+        updateResultsBulkControls();
+        dashboardOverviewDirty = true;
+        questionSetsDirty = true;
+        resultsViewDirty = true;
+
         setBoxAlert(manageQuizzesAlert, 'success', data.message || 'Quiz permanently deleted.');
-        await Promise.all([
-          loadAdminQuizzes(),
-          loadDashboardOverview(),
-          loadQuestionSets(),
-          loadAdminResults(),
-        ]);
+        // Keep quiz list consistent in background without reloading entire dashboard
+        loadAdminQuizzes().catch(() => {});
       } catch {
         setBoxAlert(manageQuizzesAlert, 'error', 'Network error while deleting quiz.');
       } finally {
         isDeletingQuiz = false;
         confirmDeleteQuizBtn.textContent = 'Permanently Delete Quiz';
+        if (cancelDeleteQuizBtn) cancelDeleteQuizBtn.disabled = false;
+        if (deleteQuizConfirmInput) deleteQuizConfirmInput.disabled = pendingDeleteQuizHasActive;
         syncConfirmDeleteQuizButton();
       }
     });
@@ -3392,7 +3454,31 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   function populateResultsQuizFilter(quizzes) {
     if (!resultsQuizFilter) return;
+    const quizList = Array.isArray(quizzes) ? quizzes : [];
     const previousValue = resultsQuizFilter.value;
+    let targetValue = previousValue;
+
+    if (!hasInitializedResultsQuizFilter) {
+      hasInitializedResultsQuizFilter = true;
+      if (!targetValue) {
+        const savedValue = getSavedResultsQuizFilterValue();
+        if (savedValue !== null) {
+          if (savedValue && quizList.some((q) => String(q.id) === savedValue)) {
+            targetValue = savedValue;
+          }
+        } else {
+          const quizzesWithResults = quizList.filter((q) => Number(q.attempt_count || 0) > 0);
+          if (quizzesWithResults.length === 1) {
+            targetValue = String(quizzesWithResults[0].id);
+          }
+        }
+      }
+    }
+
+    if (targetValue && !quizList.some((q) => String(q.id) === targetValue)) {
+      targetValue = '';
+    }
+
     resultsQuizFilter.replaceChildren();
 
     const allOpt = document.createElement('option');
@@ -3400,15 +3486,17 @@ document.addEventListener('DOMContentLoaded', async () => {
     allOpt.textContent = 'All Quizzes';
     resultsQuizFilter.appendChild(allOpt);
 
-    (quizzes || []).forEach((quiz) => {
+    quizList.forEach((quiz) => {
       const opt = document.createElement('option');
       opt.value = String(quiz.id);
       opt.textContent = quiz.title;
-      if (previousValue && previousValue === String(quiz.id)) {
+      if (targetValue && targetValue === String(quiz.id)) {
         opt.selected = true;
       }
       resultsQuizFilter.appendChild(opt);
     });
+
+    resultsQuizFilter.value = targetValue;
   }
 
   function renderResultsOverview(overview) {
@@ -3502,7 +3590,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       viewResultsBtn.textContent = 'View Results';
       viewResultsBtn.addEventListener('click', async () => {
         if (resultsQuizFilter) resultsQuizFilter.value = String(quiz.id);
-        selectedResultStudentIds.clear();
+        saveResultsQuizFilterValue(String(quiz.id));
+        selectedResultKeys.clear();
         pendingResultsDeleteAction = null;
         if (deleteResultsConfirmBox) deleteResultsConfirmBox.hidden = true;
         if (adminResultDetailPanel) adminResultDetailPanel.hidden = true;
@@ -3591,63 +3680,142 @@ document.addEventListener('DOMContentLoaded', async () => {
   function getSelectedResultsQuizObj() {
     const selectedQuizId = resultsQuizFilter ? Number.parseInt(resultsQuizFilter.value, 10) : NaN;
     if (!Number.isInteger(selectedQuizId) || selectedQuizId < 1) return null;
-    return cachedAdminQuizzes.find((q) => Number(q.id) === selectedQuizId) || { id: selectedQuizId, title: `Quiz #${selectedQuizId}` };
+    return (
+      cachedAdminQuizzes.find((q) => Number(q.id) === selectedQuizId) || {
+        id: selectedQuizId,
+        title: `Quiz #${selectedQuizId}`,
+      }
+    );
+  }
+
+  function getSelectedResultSelectionSummary(selectedQuiz) {
+    const matchingRows = cachedAdminResults.filter((item) => {
+      const key = makeResultSelectionKey(item.quiz_id, item.student_id);
+      if (!key || !selectedResultKeys.has(key)) return false;
+      if (selectedQuiz && Number(item.quiz_id) !== Number(selectedQuiz.id)) return false;
+      return true;
+    });
+
+    const selectedQuizIds = new Set(matchingRows.map((r) => Number(r.quiz_id)));
+    const studentIdsByQuiz = new Map();
+    matchingRows.forEach((r) => {
+      const qId = Number(r.quiz_id);
+      const sId = Number(r.student_id);
+      if (!studentIdsByQuiz.has(qId)) {
+        studentIdsByQuiz.set(qId, new Set());
+      }
+      studentIdsByQuiz.get(qId).add(sId);
+    });
+
+    let targetQuizForSelected = selectedQuiz;
+    if (!targetQuizForSelected && selectedQuizIds.size === 1) {
+      const inferredQuizId = Array.from(selectedQuizIds)[0];
+      targetQuizForSelected =
+        cachedAdminQuizzes.find((q) => Number(q.id) === inferredQuizId) || {
+          id: inferredQuizId,
+          title:
+            (matchingRows[0] && matchingRows[0].quiz_title) || `Quiz #${inferredQuizId}`,
+        };
+    }
+
+    const selectedStudentIdsForTarget = targetQuizForSelected
+      ? Array.from(studentIdsByQuiz.get(Number(targetQuizForSelected.id)) || [])
+      : [];
+
+    return {
+      matchingRows,
+      selectedQuizIds,
+      targetQuizForSelected,
+      selectedStudentIdsForTarget,
+      selectedDistinctKeysCount: new Set(
+        matchingRows.map((r) => makeResultSelectionKey(r.quiz_id, r.student_id))
+      ).size,
+    };
   }
 
   function updateResultsBulkControls() {
     const selectedQuiz = getSelectedResultsQuizObj();
     const hasSpecificQuiz = Boolean(selectedQuiz);
-    const displayedStudentIds = [
+    const visibleKeys = [
       ...new Set(
         cachedAdminResults
-          .map((item) => Number(item.student_id))
-          .filter((sid) => Number.isInteger(sid) && sid > 0)
+          .map((item) => makeResultSelectionKey(item.quiz_id, item.student_id))
+          .filter(Boolean)
       ),
     ];
-    const selectedVisibleCount = displayedStudentIds.filter((sid) =>
-      selectedResultStudentIds.has(sid)
+    const selectedVisibleCount = visibleKeys.filter((key) =>
+      selectedResultKeys.has(key)
     ).length;
 
+    const selectionSummary = getSelectedResultSelectionSummary(selectedQuiz);
+
     if (selectedResultsCountLabel) {
-      selectedResultsCountLabel.textContent = `${selectedResultStudentIds.size} student(s) selected`;
+      selectedResultsCountLabel.textContent = `${selectionSummary.selectedDistinctKeysCount} selected`;
     }
     if (selectAllResultsCheckbox) {
-      selectAllResultsCheckbox.disabled = displayedStudentIds.length === 0 || isDeletingResults;
+      selectAllResultsCheckbox.disabled = visibleKeys.length === 0 || isDeletingResults;
       selectAllResultsCheckbox.checked =
-        displayedStudentIds.length > 0 && selectedVisibleCount === displayedStudentIds.length;
+        visibleKeys.length > 0 && selectedVisibleCount === visibleKeys.length;
       selectAllResultsCheckbox.indeterminate =
-        selectedVisibleCount > 0 && selectedVisibleCount < displayedStudentIds.length;
+        selectedVisibleCount > 0 && selectedVisibleCount < visibleKeys.length;
     }
+
+    const quizHasAttempts = selectedQuiz
+      ? Number(selectedQuiz.attempt_count || 0) > 0 ||
+        cachedAdminResults.some((r) => Number(r.quiz_id) === Number(selectedQuiz.id))
+      : false;
+
+    const canDeleteSelected =
+      !isDeletingResults &&
+      Boolean(selectionSummary.targetQuizForSelected) &&
+      selectionSummary.selectedStudentIdsForTarget.length > 0 &&
+      (hasSpecificQuiz || selectionSummary.selectedQuizIds.size === 1);
+
+    const canDeleteAll = !isDeletingResults && hasSpecificQuiz && quizHasAttempts;
+
     if (resultsDeleteScopeHint) {
-      resultsDeleteScopeHint.textContent = hasSpecificQuiz
-        ? `Target quiz: "${selectedQuiz.title}"`
-        : 'Select a specific quiz in the Quiz filter above to delete selected or all results.';
+      if (hasSpecificQuiz) {
+        resultsDeleteScopeHint.textContent = quizHasAttempts
+          ? `Target quiz: "${selectedQuiz.title}"`
+          : `Target quiz: "${selectedQuiz.title}" (no results to delete)`;
+      } else if (selectionSummary.selectedQuizIds.size > 1) {
+        resultsDeleteScopeHint.textContent =
+          'Selected rows span multiple quizzes. Select a specific quiz above, or select students from one quiz only.';
+      } else if (selectionSummary.targetQuizForSelected) {
+        resultsDeleteScopeHint.textContent = `Target quiz (from selection): "${selectionSummary.targetQuizForSelected.title}". Choose a quiz above to enable Delete All Results.`;
+      } else {
+        resultsDeleteScopeHint.textContent =
+          'Select a specific quiz above to delete all results, or select student row(s) from a quiz to delete selected results.';
+      }
     }
     if (deleteSelectedResultsBtn) {
-      deleteSelectedResultsBtn.disabled =
-        isDeletingResults || !hasSpecificQuiz || selectedResultStudentIds.size === 0;
+      deleteSelectedResultsBtn.disabled = !canDeleteSelected;
     }
     if (deleteAllQuizResultsBtn) {
-      const quizHasAttempts = selectedQuiz
-        ? Number(selectedQuiz.attempt_count || 0) > 0 || cachedAdminResults.length > 0
-        : false;
-      deleteAllQuizResultsBtn.disabled = isDeletingResults || !hasSpecificQuiz || !quizHasAttempts;
+      deleteAllQuizResultsBtn.disabled = !canDeleteAll;
     }
   }
 
   function openDeleteResultsConfirmation(mode) {
     clearBoxAlert(resultsAlert);
     const selectedQuiz = getSelectedResultsQuizObj();
-    if (!selectedQuiz) {
-      setBoxAlert(resultsAlert, 'error', 'Please select a specific quiz first before deleting results.');
-      return;
-    }
 
     if (mode === 'all') {
-      const attemptCount = Number(selectedQuiz.attempt_count || cachedAdminResults.length || 0);
+      if (!selectedQuiz) {
+        setBoxAlert(
+          resultsAlert,
+          'error',
+          'Please select a specific quiz first before deleting all results.'
+        );
+        return;
+      }
+      const quizVisibleRows = cachedAdminResults.filter(
+        (r) => Number(r.quiz_id) === Number(selectedQuiz.id)
+      );
+      const attemptCount = Number(selectedQuiz.attempt_count || quizVisibleRows.length || 0);
       const studentCount = Number(
         selectedQuiz.attempted_students_count ||
-          new Set(cachedAdminResults.map((r) => r.student_id)).size ||
+          new Set(quizVisibleRows.map((r) => r.student_id)).size ||
           0
       );
       if (attemptCount < 1) {
@@ -3670,34 +3838,49 @@ document.addEventListener('DOMContentLoaded', async () => {
       return;
     }
 
-    const selectedIds = Array.from(selectedResultStudentIds);
-    if (selectedIds.length === 0) {
-      setBoxAlert(resultsAlert, 'error', 'Select at least one student row first.');
+    const selectionSummary = getSelectedResultSelectionSummary(selectedQuiz);
+    if (!selectedQuiz && selectionSummary.selectedQuizIds.size > 1) {
+      setBoxAlert(
+        resultsAlert,
+        'error',
+        'Selected students belong to multiple quizzes. Please select a specific quiz in the filter above first.'
+      );
+      return;
+    }
+
+    const targetQuiz = selectionSummary.targetQuizForSelected || selectedQuiz;
+    const selectedIds = selectionSummary.selectedStudentIdsForTarget;
+    if (!targetQuiz || selectedIds.length === 0) {
+      setBoxAlert(
+        resultsAlert,
+        'error',
+        'Select at least one student with results for the target quiz first.'
+      );
       return;
     }
 
     const selectedSet = new Set(selectedIds);
     const matchingRows = cachedAdminResults.filter(
-      (r) => Number(r.quiz_id) === Number(selectedQuiz.id) && selectedSet.has(Number(r.student_id))
+      (r) => Number(r.quiz_id) === Number(targetQuiz.id) && selectedSet.has(Number(r.student_id))
     );
     const matchedStudentIds = new Set(matchingRows.map((r) => Number(r.student_id)));
     if (matchingRows.length === 0 || matchedStudentIds.size !== selectedIds.length) {
       setBoxAlert(
         resultsAlert,
         'error',
-        `All selected students must have results or attempts belonging to "${selectedQuiz.title}".`
+        `All selected students must have results or attempts belonging to "${targetQuiz.title}".`
       );
       return;
     }
 
     pendingResultsDeleteAction = {
       mode: 'selected',
-      quizId: selectedQuiz.id,
-      quizTitle: selectedQuiz.title,
+      quizId: targetQuiz.id,
+      quizTitle: targetQuiz.title,
       studentIds: selectedIds,
     };
     if (deleteResultsConfirmText) {
-      deleteResultsConfirmText.textContent = `Delete results for ${selectedIds.length} selected student(s) (${matchingRows.length} attempt/result record(s)) in "${selectedQuiz.title}"?`;
+      deleteResultsConfirmText.textContent = `Delete results for ${selectedIds.length} selected student(s) (${matchingRows.length} attempt/result record(s)) in "${targetQuiz.title}"?`;
     }
     if (deleteResultsImpactWarning) {
       deleteResultsImpactWarning.textContent =
@@ -3706,8 +3889,144 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (deleteResultsConfirmBox) deleteResultsConfirmBox.hidden = false;
   }
 
+  function renderAdminResultsRows(results) {
+    if (!adminResultsTableBody) return;
+    adminResultsTableBody.replaceChildren();
+
+    if (!Array.isArray(results) || results.length === 0) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 16;
+      td.className = 'table-empty';
+      td.textContent = 'No attempts match the selected quiz or filter criteria.';
+      tr.appendChild(td);
+      adminResultsTableBody.appendChild(tr);
+      updateResultsBulkControls();
+      return;
+    }
+
+    const fragment = document.createDocumentFragment();
+    results.forEach((item) => {
+      const tr = document.createElement('tr');
+      const isInProgress = item.attempt_status === 'in_progress';
+      const sid = Number(item.student_id);
+      const qid = Number(item.quiz_id);
+      const selKey = makeResultSelectionKey(qid, sid);
+
+      const tdSelect = document.createElement('td');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = Boolean(selKey) && selectedResultKeys.has(selKey);
+      cb.setAttribute(
+        'aria-label',
+        `Select ${item.student_name || 'student'} results for ${item.quiz_title || 'quiz'}`
+      );
+      cb.addEventListener('change', () => {
+        if (selKey) {
+          if (cb.checked) {
+            selectedResultKeys.add(selKey);
+          } else {
+            selectedResultKeys.delete(selKey);
+          }
+        }
+        // Keep duplicate attempts by same student within the same quiz visually synchronized
+        loadAdminResultsCheckSync(qid, sid, cb.checked);
+        updateResultsBulkControls();
+      });
+      cb.setAttribute('data-student-id', String(sid));
+      cb.setAttribute('data-quiz-id', String(qid));
+      tdSelect.appendChild(cb);
+
+      const tdStudent = document.createElement('td');
+      tdStudent.textContent = item.student_name || '-';
+
+      const tdRoll = document.createElement('td');
+      tdRoll.textContent = item.student_roll_number || '-';
+
+      const tdEmail = document.createElement('td');
+      tdEmail.textContent = item.student_email || '-';
+
+      const tdQuiz = document.createElement('td');
+      tdQuiz.textContent = item.quiz_title || '-';
+
+      const tdAttemptStatus = document.createElement('td');
+      tdAttemptStatus.appendChild(formatAdminAttemptStatusBadge(item.attempt_status));
+
+      const tdTotalQs = document.createElement('td');
+      tdTotalQs.textContent = String(item.total_questions ?? '-');
+
+      const tdCorrect = document.createElement('td');
+      tdCorrect.textContent = isInProgress ? '-' : String(item.correct_count ?? 0);
+
+      const tdWrong = document.createElement('td');
+      tdWrong.textContent = isInProgress ? '-' : String(item.wrong_count ?? 0);
+
+      const tdUnanswered = document.createElement('td');
+      tdUnanswered.textContent = isInProgress ? '-' : String(item.unanswered_count ?? 0);
+
+      const tdScore = document.createElement('td');
+      tdScore.textContent = isInProgress
+        ? `- / ${item.total_marks ?? 0}`
+        : `${item.marks_obtained ?? 0} / ${item.total_marks ?? 0}`;
+
+      const tdPct = document.createElement('td');
+      tdPct.textContent = isInProgress ? '-' : `${item.percentage ?? 0}%`;
+
+      const tdViolations = document.createElement('td');
+      tdViolations.textContent =
+        item.violation_count > 0 && item.violation_types
+          ? `${item.violation_count} (${item.violation_types})`
+          : String(item.violation_count || 0);
+
+      const tdSubmittedAt = document.createElement('td');
+      tdSubmittedAt.textContent = item.submitted_at || '-';
+
+      const tdRel = document.createElement('td');
+      const relBadge = document.createElement('span');
+      relBadge.className = `status-badge ${
+        item.results_released ? 'status-badge-success' : 'status-badge-warning'
+      }`;
+      relBadge.textContent = item.results_released ? 'Released' : 'Hidden';
+      tdRel.appendChild(relBadge);
+
+      const tdAct = document.createElement('td');
+      const viewBtn = document.createElement('button');
+      viewBtn.type = 'button';
+      viewBtn.className = 'btn btn-outline btn-sm';
+      viewBtn.textContent = isInProgress ? 'In Progress' : 'View Details';
+      viewBtn.disabled = isInProgress;
+      if (!isInProgress) {
+        viewBtn.addEventListener('click', () => showAdminResultDetails(item.attempt_id));
+      }
+      tdAct.appendChild(viewBtn);
+
+      tr.append(
+        tdSelect,
+        tdStudent,
+        tdRoll,
+        tdEmail,
+        tdQuiz,
+        tdAttemptStatus,
+        tdTotalQs,
+        tdCorrect,
+        tdWrong,
+        tdUnanswered,
+        tdScore,
+        tdPct,
+        tdViolations,
+        tdSubmittedAt,
+        tdRel,
+        tdAct
+      );
+      fragment.appendChild(tr);
+    });
+    adminResultsTableBody.appendChild(fragment);
+    updateResultsBulkControls();
+  }
+
   async function loadAdminResults() {
     if (!adminResultsTableBody) return;
+    const requestSeq = ++resultsFetchSequence;
     clearBoxAlert(resultsAlert);
     if (adminResultsLoading) adminResultsLoading.hidden = false;
 
@@ -3729,11 +4048,17 @@ document.addEventListener('DOMContentLoaded', async () => {
         method: 'GET',
         credentials: 'same-origin',
       });
+      if (requestSeq !== resultsFetchSequence) {
+        return;
+      }
       if (response.status === 401) {
         redirectToLogin();
         return;
       }
       const data = await response.json().catch(() => ({}));
+      if (requestSeq !== resultsFetchSequence) {
+        return;
+      }
       if (!response.ok) {
         setBoxAlert(resultsAlert, 'error', data.message || 'Unable to load examination results.');
         return;
@@ -3745,145 +4070,35 @@ document.addEventListener('DOMContentLoaded', async () => {
 
       const results = data.results || [];
       cachedAdminResults = results;
-      const visibleStudentSet = new Set(results.map((r) => Number(r.student_id)));
-      Array.from(selectedResultStudentIds).forEach((sid) => {
-        if (!visibleStudentSet.has(sid)) {
-          selectedResultStudentIds.delete(sid);
+      const visibleKeySet = new Set(
+        results
+          .map((r) => makeResultSelectionKey(r.quiz_id, r.student_id))
+          .filter(Boolean)
+      );
+      Array.from(selectedResultKeys).forEach((key) => {
+        if (!visibleKeySet.has(key)) {
+          selectedResultKeys.delete(key);
         }
       });
 
-      adminResultsTableBody.replaceChildren();
-
-      if (results.length === 0) {
-        const tr = document.createElement('tr');
-        const td = document.createElement('td');
-        td.colSpan = 16;
-        td.className = 'table-empty';
-        td.textContent = 'No attempts match the selected quiz or filter criteria.';
-        tr.appendChild(td);
-        adminResultsTableBody.appendChild(tr);
-        updateResultsBulkControls();
-        return;
-      }
-
-      results.forEach((item) => {
-        const tr = document.createElement('tr');
-        const isInProgress = item.attempt_status === 'in_progress';
-        const sid = Number(item.student_id);
-
-        const tdSelect = document.createElement('td');
-        const cb = document.createElement('input');
-        cb.type = 'checkbox';
-        cb.checked = selectedResultStudentIds.has(sid);
-        cb.setAttribute('aria-label', `Select ${item.student_name || 'student'} results`);
-        cb.addEventListener('change', () => {
-          if (cb.checked) {
-            selectedResultStudentIds.add(sid);
-          } else {
-            selectedResultStudentIds.delete(sid);
-          }
-          // Keep duplicate attempts by same student visually synchronized
-          loadAdminResultsCheckSync(sid, cb.checked);
-          updateResultsBulkControls();
-        });
-        cb.setAttribute('data-student-id', String(sid));
-        tdSelect.appendChild(cb);
-
-        const tdStudent = document.createElement('td');
-        tdStudent.textContent = item.student_name || '-';
-
-        const tdRoll = document.createElement('td');
-        tdRoll.textContent = item.student_roll_number || '-';
-
-        const tdEmail = document.createElement('td');
-        tdEmail.textContent = item.student_email || '-';
-
-        const tdQuiz = document.createElement('td');
-        tdQuiz.textContent = item.quiz_title || '-';
-
-        const tdAttemptStatus = document.createElement('td');
-        tdAttemptStatus.appendChild(formatAdminAttemptStatusBadge(item.attempt_status));
-
-        const tdTotalQs = document.createElement('td');
-        tdTotalQs.textContent = String(item.total_questions ?? '-');
-
-        const tdCorrect = document.createElement('td');
-        tdCorrect.textContent = isInProgress ? '-' : String(item.correct_count ?? 0);
-
-        const tdWrong = document.createElement('td');
-        tdWrong.textContent = isInProgress ? '-' : String(item.wrong_count ?? 0);
-
-        const tdUnanswered = document.createElement('td');
-        tdUnanswered.textContent = isInProgress ? '-' : String(item.unanswered_count ?? 0);
-
-        const tdScore = document.createElement('td');
-        tdScore.textContent = isInProgress
-          ? `- / ${item.total_marks ?? 0}`
-          : `${item.marks_obtained ?? 0} / ${item.total_marks ?? 0}`;
-
-        const tdPct = document.createElement('td');
-        tdPct.textContent = isInProgress ? '-' : `${item.percentage ?? 0}%`;
-
-        const tdViolations = document.createElement('td');
-        tdViolations.textContent =
-          item.violation_count > 0 && item.violation_types
-            ? `${item.violation_count} (${item.violation_types})`
-            : String(item.violation_count || 0);
-
-        const tdSubmittedAt = document.createElement('td');
-        tdSubmittedAt.textContent = item.submitted_at || '-';
-
-        const tdRel = document.createElement('td');
-        const relBadge = document.createElement('span');
-        relBadge.className = `status-badge ${
-          item.results_released ? 'status-badge-success' : 'status-badge-warning'
-        }`;
-        relBadge.textContent = item.results_released ? 'Released' : 'Hidden';
-        tdRel.appendChild(relBadge);
-
-        const tdAct = document.createElement('td');
-        const viewBtn = document.createElement('button');
-        viewBtn.type = 'button';
-        viewBtn.className = 'btn btn-outline btn-sm';
-        viewBtn.textContent = isInProgress ? 'In Progress' : 'View Details';
-        viewBtn.disabled = isInProgress;
-        if (!isInProgress) {
-          viewBtn.addEventListener('click', () => showAdminResultDetails(item.attempt_id));
-        }
-        tdAct.appendChild(viewBtn);
-
-        tr.append(
-          tdSelect,
-          tdStudent,
-          tdRoll,
-          tdEmail,
-          tdQuiz,
-          tdAttemptStatus,
-          tdTotalQs,
-          tdCorrect,
-          tdWrong,
-          tdUnanswered,
-          tdScore,
-          tdPct,
-          tdViolations,
-          tdSubmittedAt,
-          tdRel,
-          tdAct
-        );
-        adminResultsTableBody.appendChild(tr);
-      });
-      updateResultsBulkControls();
+      renderAdminResultsRows(results);
     } catch {
-      setBoxAlert(resultsAlert, 'error', 'Network error while loading results.');
+      if (requestSeq === resultsFetchSequence) {
+        setBoxAlert(resultsAlert, 'error', 'Network error while loading results.');
+      }
     } finally {
-      if (adminResultsLoading) adminResultsLoading.hidden = true;
+      if (adminResultsLoading && requestSeq === resultsFetchSequence) {
+        adminResultsLoading.hidden = true;
+      }
     }
   }
 
-  function loadAdminResultsCheckSync(studentId, checked) {
+  function loadAdminResultsCheckSync(quizId, studentId, checked) {
     if (!adminResultsTableBody) return;
     adminResultsTableBody
-      .querySelectorAll(`input[type="checkbox"][data-student-id="${studentId}"]`)
+      .querySelectorAll(
+        `input[type="checkbox"][data-quiz-id="${quizId}"][data-student-id="${studentId}"]`
+      )
       .forEach((box) => {
         box.checked = checked;
       });
@@ -4035,7 +4250,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   if (resultsQuizFilter) {
     resultsQuizFilter.addEventListener('change', async () => {
-      selectedResultStudentIds.clear();
+      saveResultsQuizFilterValue(resultsQuizFilter.value);
+      selectedResultKeys.clear();
       pendingResultsDeleteAction = null;
       if (deleteResultsConfirmBox) deleteResultsConfirmBox.hidden = true;
       if (adminResultDetailPanel) adminResultDetailPanel.hidden = true;
@@ -4043,6 +4259,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         selectAllResultsCheckbox.checked = false;
         selectAllResultsCheckbox.indeterminate = false;
       }
+      updateSelectedQuizBanner(cachedAdminQuizzes);
       updateResultsBulkControls();
       await Promise.all([loadAdminQuizzes(), loadAdminResults()]);
     });
@@ -4052,14 +4269,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     selectAllResultsCheckbox.addEventListener('change', () => {
       const shouldCheck = selectAllResultsCheckbox.checked;
       cachedAdminResults.forEach((item) => {
+        const qid = Number(item.quiz_id);
         const sid = Number(item.student_id);
-        if (Number.isInteger(sid) && sid > 0) {
+        const key = makeResultSelectionKey(qid, sid);
+        if (key) {
           if (shouldCheck) {
-            selectedResultStudentIds.add(sid);
+            selectedResultKeys.add(key);
           } else {
-            selectedResultStudentIds.delete(sid);
+            selectedResultKeys.delete(key);
           }
-          loadAdminResultsCheckSync(sid, shouldCheck);
+          loadAdminResultsCheckSync(qid, sid, shouldCheck);
         }
       });
       updateResultsBulkControls();
@@ -4093,6 +4312,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       isDeletingResults = true;
       confirmDeleteResultsBtn.disabled = true;
       confirmDeleteResultsBtn.textContent = 'Deleting...';
+      if (cancelDeleteResultsBtn) cancelDeleteResultsBtn.disabled = true;
       updateResultsBulkControls();
 
       try {
@@ -4121,20 +4341,93 @@ document.addEventListener('DOMContentLoaded', async () => {
           return;
         }
 
-        selectedResultStudentIds.clear();
+        selectedResultKeys.clear();
         pendingResultsDeleteAction = null;
         if (deleteResultsConfirmBox) deleteResultsConfirmBox.hidden = true;
         if (adminResultDetailPanel) adminResultDetailPanel.hidden = true;
-        const successMessage = data.message || 'Results deleted successfully.';
-        try {
-          await Promise.all([
-            loadAdminQuizzes(),
-            loadAdminResults(),
-            loadDashboardOverview(),
-          ]);
-        } catch {
-          // Deletion already succeeded; do not override with a deletion failure
+
+        // Immediately update results table, quiz release counts, and overview cards without full dashboard reloads
+        if (action.mode === 'all') {
+          cachedAdminResults = cachedAdminResults.filter(
+            (r) => Number(r.quiz_id) !== Number(action.quizId)
+          );
+          cachedAdminQuizzes = cachedAdminQuizzes.map((q) =>
+            Number(q.id) === Number(action.quizId)
+              ? {
+                  ...q,
+                  attempt_count: 0,
+                  active_attempt_count: 0,
+                  submitted_count: 0,
+                  cancelled_count: 0,
+                  evaluated_count: 0,
+                  attempted_students_count: 0,
+                  results_released: 0,
+                }
+              : q
+          );
+        } else {
+          const deletedStudentSet = new Set((action.studentIds || []).map(Number));
+          cachedAdminResults = cachedAdminResults.filter(
+            (r) =>
+              !(
+                Number(r.quiz_id) === Number(action.quizId) &&
+                deletedStudentSet.has(Number(r.student_id))
+              )
+          );
+          const remainingForQuiz = cachedAdminResults.filter(
+            (r) => Number(r.quiz_id) === Number(action.quizId)
+          );
+          const deletedAttemptsNum = Number(data.deleted_attempts || 0);
+          const deletedResultsNum = Number(data.deleted_results || 0);
+          const deletedStudentsNum = Number(data.deleted_students || 0);
+          const hasTableSubFilter = Boolean(
+            (resultsStatusFilter && resultsStatusFilter.value) ||
+              (resultsSearchInput && resultsSearchInput.value.trim())
+          );
+          cachedAdminQuizzes = cachedAdminQuizzes.map((q) => {
+            if (Number(q.id) !== Number(action.quizId)) return q;
+            const nextAttempts = Math.max(0, Number(q.attempt_count || 0) - deletedAttemptsNum);
+            const nextEvaluated = Math.max(0, Number(q.evaluated_count || 0) - deletedResultsNum);
+            const nextStudents = Math.max(
+              0,
+              Number(q.attempted_students_count || 0) - deletedStudentsNum
+            );
+            return {
+              ...q,
+              attempt_count: nextAttempts,
+              evaluated_count: nextEvaluated,
+              attempted_students_count: nextStudents,
+              results_released: nextEvaluated === 0 ? 0 : q.results_released,
+              submitted_count: hasTableSubFilter
+                ? q.submitted_count
+                : Math.max(
+                    0,
+                    remainingForQuiz.filter(
+                      (r) =>
+                        r.attempt_status === 'submitted' || r.attempt_status === 'auto_submitted'
+                    ).length
+                  ),
+              cancelled_count: hasTableSubFilter
+                ? q.cancelled_count
+                : Math.max(
+                    0,
+                    remainingForQuiz.filter((r) => r.attempt_status === 'cancelled').length
+                  ),
+            };
+          });
+          if (hasTableSubFilter) {
+            loadAdminQuizzes().catch(() => {});
+          }
         }
+
+        if (data.overview) {
+          renderResultsOverview(data.overview);
+        }
+        renderQuizReleaseControls(cachedAdminQuizzes);
+        renderAdminResultsRows(cachedAdminResults);
+        dashboardOverviewDirty = true;
+
+        const successMessage = data.message || 'Results deleted successfully.';
         setBoxAlert(resultsAlert, 'success', successMessage);
       } catch {
         setBoxAlert(resultsAlert, 'error', 'Network error while deleting results.');
@@ -4142,6 +4435,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         isDeletingResults = false;
         confirmDeleteResultsBtn.disabled = false;
         confirmDeleteResultsBtn.textContent = 'Confirm Delete Results';
+        if (cancelDeleteResultsBtn) cancelDeleteResultsBtn.disabled = false;
         updateResultsBulkControls();
       }
     });
@@ -4167,9 +4461,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (clearResultsFilterBtn) {
     clearResultsFilterBtn.addEventListener('click', async () => {
       if (resultsQuizFilter) resultsQuizFilter.value = '';
+      saveResultsQuizFilterValue('');
       if (resultsStatusFilter) resultsStatusFilter.value = '';
       if (resultsSearchInput) resultsSearchInput.value = '';
-      selectedResultStudentIds.clear();
+      selectedResultKeys.clear();
       pendingResultsDeleteAction = null;
       if (deleteResultsConfirmBox) deleteResultsConfirmBox.hidden = true;
       if (adminResultDetailPanel) adminResultDetailPanel.hidden = true;

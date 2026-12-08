@@ -91,17 +91,25 @@ document.addEventListener('DOMContentLoaded', async () => {
   let lastRestrictionNoticeAt = 0;
   let restrictionNoticeTimer = null;
   let violationMonitoringActive = false;
-  let lastViolationReportedAt = 0;
+  const lastViolationSentAtByType = new Map();
+  let lastFullscreenExitDetectedAt = 0;
   let violationBlurTimer = null;
   let fullscreenMonitoringActive = false;
   let fullscreenWasActive = false;
+  const pendingViolationQueue = [];
+  let violationRetryTimer = null;
+  let violationRetryAttempt = 0;
+  let violationFlushInFlight = false;
 
   const BLOCKED_SHORTCUT_KEYS = new Set(['c', 'x', 'v', 'a', 'u', 's', 'p']);
   const VIOLATION_DEBOUNCE_MS = 3000;
   const BLUR_GRACE_MS = 250;
+  const FULLSCREEN_BLUR_SUPPRESS_MS = 1500;
   const MAX_ADVANCE_RETRIES = 5;
   const ADVANCE_RETRY_BASE_MS = 1000;
   const ADVANCE_RETRY_MAX_MS = 10000;
+  const VIOLATION_RETRY_BASE_MS = 1500;
+  const VIOLATION_RETRY_MAX_MS = 15000;
 
   function showError(message) {
     if (!alertBox) return;
@@ -431,73 +439,231 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
-  async function reportFocusViolation(violationType) {
+  function clearViolationRetryTimer() {
+    if (violationRetryTimer) {
+      clearTimeout(violationRetryTimer);
+      violationRetryTimer = null;
+    }
+  }
+
+  function showImmediateViolationWarningUi(violationType) {
+    if (examLocked || autoSubmitting || !violationWarningModal) return;
+    const currentCount = activeAttempt ? Number(activeAttempt.violation_count || 0) : 0;
+    const maxV = (activeAttempt && Number(activeAttempt.max_violations)) || 2;
+    const nextPreview = Math.min(maxV, currentCount + 1);
+
+    if (examViolationBadge && currentCount < maxV) {
+      examViolationBadge.classList.add('has-warning');
+    }
+    if (violationWarningText) {
+      violationWarningText.textContent =
+        violationType === 'fullscreen_exit'
+          ? 'Warning: You exited fullscreen mode. Return to fullscreen immediately. Recording violation with server...'
+          : 'Warning: You have switched away from the examination window. Please remain on the exam screen. Recording violation with server...';
+    }
+    if (violationWarningCount) {
+      violationWarningCount.textContent = `${nextPreview} of ${maxV} (recording...)`;
+    }
+    if (resumeFullscreenModalBtn) {
+      resumeFullscreenModalBtn.hidden = !(
+        isFullscreenSupported() && !getFullscreenElement()
+      );
+    }
+    violationWarningModal.hidden = false;
+  }
+
+  function applyServerViolationOutcome(data) {
+    if (!data) return;
+    if (activeAttempt && typeof data.violation_count === 'number') {
+      activeAttempt.violation_count = data.violation_count;
+    }
+    updateViolationBadge(data.violation_count, data.max_violations || 2);
+
+    if (data.cancelled) {
+      stopTimer();
+      lockExamInputs();
+      showResult(
+        data.attempt || {
+          ...(activeAttempt || {}),
+          id: activeAttemptId,
+          status: 'cancelled',
+          submitted_at: new Date().toISOString(),
+          violation_count: data.violation_count,
+        }
+      );
+      return;
+    }
+
+    if ((data.warning || (violationWarningModal && !violationWarningModal.hidden)) && violationWarningModal) {
+      if (violationWarningText) {
+        if (data.message) {
+          violationWarningText.textContent = data.message;
+        } else if (data.duplicateIgnored) {
+          violationWarningText.textContent = !getFullscreenElement() && isFullscreenSupported()
+            ? 'Fullscreen mode is required during the exam. Please click Return to Fullscreen.'
+            : 'Warning: Remain on the examination screen until submission.';
+        }
+      }
+      if (violationWarningCount) {
+        violationWarningCount.textContent = `${data.violation_count || 1} of ${data.max_violations || 2}`;
+      }
+      if (resumeFullscreenModalBtn) {
+        resumeFullscreenModalBtn.hidden = !(
+          isFullscreenSupported() && !getFullscreenElement()
+        );
+      }
+      if (data.warning) {
+        violationWarningModal.hidden = false;
+      }
+    }
+  }
+
+  function scheduleViolationRetry() {
+    if (
+      violationRetryTimer ||
+      pendingViolationQueue.length === 0 ||
+      !activeAttemptId ||
+      examLocked ||
+      autoSubmitting
+    ) {
+      return;
+    }
+    const delay = Math.min(
+      VIOLATION_RETRY_MAX_MS,
+      VIOLATION_RETRY_BASE_MS * Math.pow(2, violationRetryAttempt)
+    );
+    violationRetryAttempt += 1;
+    violationRetryTimer = setTimeout(() => {
+      violationRetryTimer = null;
+      flushPendingViolations();
+    }, delay);
+  }
+
+  async function sendViolationPayload(payload) {
+    const response = await fetch(`/api/student/attempts/${activeAttemptId}/violation`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      keepalive: true,
+      body: JSON.stringify(payload),
+    });
+
+    if (response.status === 401) {
+      window.location.replace('/student-login.html');
+      return { fatalAuth: true };
+    }
+
+    const data = await response.json().catch(() => ({}));
+    if (response.status >= 500) {
+      return { transientError: true };
+    }
+    if (!response.ok) {
+      return { rejected: true, data };
+    }
+    return { ok: true, data };
+  }
+
+  async function flushPendingViolations() {
+    if (violationFlushInFlight || pendingViolationQueue.length === 0) return;
+    if (!activeAttemptId || examLocked || autoSubmitting) return;
+    violationFlushInFlight = true;
+    clearViolationRetryTimer();
+    try {
+      while (pendingViolationQueue.length > 0 && activeAttemptId && !examLocked && !autoSubmitting) {
+        const nextPayload = pendingViolationQueue[0];
+        const result = await sendViolationPayload(nextPayload);
+        if (result.fatalAuth) return;
+        if (result.transientError) {
+          scheduleViolationRetry();
+          return;
+        }
+        pendingViolationQueue.shift();
+        violationRetryAttempt = 0;
+        if (result.ok && result.data) {
+          if (result.data.alreadyFinalized) {
+            await syncAttemptTimerFromServer();
+            return;
+          }
+          applyServerViolationOutcome(result.data);
+          if (result.data.cancelled) {
+            pendingViolationQueue.length = 0;
+            return;
+          }
+        }
+      }
+    } catch {
+      scheduleViolationRetry();
+    } finally {
+      violationFlushInFlight = false;
+    }
+  }
+
+  async function reportFocusViolation(violationType, { immediateUi = false, details = '' } = {}) {
     if (!violationMonitoringActive || !activeAttemptId || examLocked || autoSubmitting) {
       return;
     }
 
     const now = Date.now();
-    if (now - lastViolationReportedAt < VIOLATION_DEBOUNCE_MS) {
+    const lastForType = lastViolationSentAtByType.get(violationType) || 0;
+    if (now - lastForType < VIOLATION_DEBOUNCE_MS) {
       return;
     }
-    lastViolationReportedAt = now;
+    lastViolationSentAtByType.set(violationType, now);
+
+    if (immediateUi) {
+      showImmediateViolationWarningUi(violationType);
+    }
+
+    const payload = {
+      violation_type: violationType,
+      details: details || undefined,
+    };
+
+    // Preserve strict FIFO ordering if prior violations are still queued
+    if (pendingViolationQueue.length > 0 || violationFlushInFlight) {
+      if (pendingViolationQueue.length < 5) {
+        pendingViolationQueue.push(payload);
+      }
+      flushPendingViolations();
+      return;
+    }
 
     try {
-      const response = await fetch(`/api/student/attempts/${activeAttemptId}/violation`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify({ violation_type: violationType }),
-      });
-
-      if (response.status === 401) {
-        window.location.replace('/student-login.html');
+      const result = await sendViolationPayload(payload);
+      if (result.fatalAuth) return;
+      if (result.transientError) {
+        if (pendingViolationQueue.length < 5) {
+          pendingViolationQueue.push(payload);
+        }
+        scheduleViolationRetry();
         return;
       }
+      if (result.rejected) {
+        const code = result.data && result.data.code;
+        if (
+          code === 'ATTEMPT_EXPIRED' ||
+          code === 'ATTEMPT_ALREADY_SUBMITTED' ||
+          code === 'ATTEMPT_CANCELLED'
+        ) {
+          await syncAttemptTimerFromServer();
+        } else if (violationWarningCount && activeAttempt) {
+          violationWarningCount.textContent = `${activeAttempt.violation_count || 0} of ${activeAttempt.max_violations || 2}`;
+        }
+        return;
+      }
+      if (!result.ok || !result.data) return;
 
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) return;
-
-      if (data.alreadyFinalized) {
+      if (result.data.alreadyFinalized) {
         await syncAttemptTimerFromServer();
         return;
       }
 
-      updateViolationBadge(data.violation_count, data.max_violations || 2);
-
-      if (data.cancelled) {
-        stopTimer();
-        lockExamInputs();
-        await showResult(
-          data.attempt || {
-            ...(activeAttempt || {}),
-            id: activeAttemptId,
-            status: 'cancelled',
-            submitted_at: new Date().toISOString(),
-            violation_count: data.violation_count,
-          }
-        );
-        return;
-      }
-
-      if (data.warning && violationWarningModal) {
-        if (violationWarningText) {
-          violationWarningText.textContent =
-            data.message ||
-            'Warning: You have switched away from the examination window. Please remain on the exam screen. Another detected violation may result in exam cancellation.';
-        }
-        if (violationWarningCount) {
-          violationWarningCount.textContent = `${data.violation_count || 1} of ${data.max_violations || 2}`;
-        }
-        if (resumeFullscreenModalBtn) {
-          resumeFullscreenModalBtn.hidden = !(
-            isFullscreenSupported() && !getFullscreenElement()
-          );
-        }
-        violationWarningModal.hidden = false;
-      }
+      applyServerViolationOutcome(result.data);
     } catch {
-      // Allow exam continuity on transient offline glitch; timer & backend checks stay active
+      if (!pendingViolationQueue.some((item) => item.violation_type === violationType)) {
+        pendingViolationQueue.push(payload);
+      }
+      scheduleViolationRetry();
     }
   }
 
@@ -505,23 +671,30 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!violationMonitoringActive || examLocked || autoSubmitting) return;
     if (document.visibilityState === 'hidden') {
       clearViolationBlurTimer();
-      reportFocusViolation('tab_switch');
+      reportFocusViolation('tab_switch', { immediateUi: true });
     } else if (document.visibilityState === 'visible' && activeAttemptId) {
       syncAttemptTimerFromServer();
+      flushPendingViolations();
     }
   }
 
   function handleWindowBlurViolation() {
     if (!violationMonitoringActive || examLocked || autoSubmitting) return;
+    if (Date.now() - lastFullscreenExitDetectedAt < FULLSCREEN_BLUR_SUPPRESS_MS) {
+      return;
+    }
     if (document.visibilityState === 'hidden') {
       clearViolationBlurTimer();
-      reportFocusViolation('tab_switch');
+      reportFocusViolation('tab_switch', { immediateUi: true });
       return;
     }
     clearViolationBlurTimer();
     violationBlurTimer = setTimeout(() => {
       violationBlurTimer = null;
-      reportFocusViolation('window_blur');
+      if (!violationMonitoringActive || examLocked || autoSubmitting) return;
+      if (Date.now() - lastFullscreenExitDetectedAt < FULLSCREEN_BLUR_SUPPRESS_MS) return;
+      if (typeof document.hasFocus === 'function' && document.hasFocus()) return;
+      reportFocusViolation('window_blur', { immediateUi: true });
     }, BLUR_GRACE_MS);
   }
 
@@ -544,6 +717,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   function disableViolationMonitoring() {
     violationMonitoringActive = false;
     clearViolationBlurTimer();
+    clearViolationRetryTimer();
+    pendingViolationQueue.length = 0;
     if (violationWarningModal) {
       violationWarningModal.hidden = true;
     }
@@ -661,7 +836,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     syncFullscreenBannerUi();
 
     if (exitedFromActiveFullscreen) {
-      reportFocusViolation('fullscreen_exit');
+      lastFullscreenExitDetectedAt = Date.now();
+      clearViolationBlurTimer();
+      reportFocusViolation('fullscreen_exit', {
+        immediateUi: true,
+        details: 'Detected immediately via fullscreenchange event',
+      });
     }
   }
 
@@ -671,6 +851,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (typeof document.addEventListener === 'function') {
         document.addEventListener('fullscreenchange', handleFullscreenChange);
         document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
+        document.addEventListener('mozfullscreenchange', handleFullscreenChange);
+        document.addEventListener('MSFullscreenChange', handleFullscreenChange);
       }
     }
     fullscreenWasActive = Boolean(getFullscreenElement());
@@ -685,6 +867,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (typeof document.removeEventListener === 'function') {
       document.removeEventListener('fullscreenchange', handleFullscreenChange);
       document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
+      document.removeEventListener('mozfullscreenchange', handleFullscreenChange);
+      document.removeEventListener('MSFullscreenChange', handleFullscreenChange);
     }
   }
 
@@ -1004,18 +1188,36 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     advancingQuestion = true;
     stopTimer();
+    const prevNextLabel = nextQuestionBtn ? nextQuestionBtn.textContent : '';
     if (autoTriggered) {
       lockActiveQuestionInputs();
     } else if (nextQuestionBtn) {
       nextQuestionBtn.disabled = true;
+      nextQuestionBtn.textContent = 'Saving & Moving...';
     }
 
     try {
-      // Flush any unsaved or in-flight answer before requesting advancement
-      if (currentQ && (currentQ.pending_answer || currentQ.save_state === 'error')) {
+      // Await in-flight save or persist unsaved selection without duplicate requests
+      if (currentQ && currentQ.save_state === 'saving' && currentQ.in_flight_promise) {
+        const inFlightOk = await currentQ.in_flight_promise;
+        if (!inFlightOk && !autoTriggered) {
+          showError(
+            currentQ.save_error ||
+              'Unable to save your selected answer. Your selection is kept — please click Retry Save or try Save & Next again.'
+          );
+          return;
+        }
+      } else if (currentQ && (currentQ.pending_answer || currentQ.save_state === 'error')) {
         const chosen = currentQ.pending_answer || currentQ.selected_answer;
         if (chosen) {
-          await persistAnswer(currentQ, chosen, currentOrder);
+          const savedOk = await persistAnswer(currentQ, chosen, currentOrder);
+          if (!savedOk && !autoTriggered) {
+            showError(
+              currentQ.save_error ||
+                'Unable to save your selected answer. Your selection is kept — please click Retry Save or try Save & Next again.'
+            );
+            return;
+          }
         }
       }
 
@@ -1152,7 +1354,16 @@ document.addEventListener('DOMContentLoaded', async () => {
         activeAttempt.questions &&
         activeAttempt.questions[0]
       ) {
-        nextQuestionBtn.disabled = !activeAttempt.questions[0].selected_answer || examLocked;
+        const q = activeAttempt.questions[0];
+        const total = Number(
+          activeAttempt.total_questions || (activeAttempt.question_progress || []).length || 1
+        );
+        const curOrd = Number(activeAttempt.current_question_order || 1);
+        nextQuestionBtn.textContent =
+          curOrd >= total ? 'Finish & Start Review →' : 'Save & Next →';
+        nextQuestionBtn.disabled = !q.selected_answer || examLocked;
+      } else if (nextQuestionBtn && prevNextLabel && nextQuestionBtn.textContent === 'Saving & Moving...') {
+        nextQuestionBtn.textContent = prevNextLabel;
       }
     }
   }
@@ -1348,87 +1559,99 @@ document.addEventListener('DOMContentLoaded', async () => {
     questionObj.save_error = '';
     updateSaveStatusBanner();
 
-    try {
-      const res = await fetch(`/api/student/attempts/${activeAttemptId}/answer`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify({
-          question_id: questionObj.question_id,
-          selected_answer: selectedKey,
-        }),
-      });
+    const saveTask = (async () => {
+      try {
+        const res = await fetch(`/api/student/attempts/${activeAttemptId}/answer`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            question_id: questionObj.question_id,
+            selected_answer: selectedKey,
+          }),
+        });
 
-      if (questionObj.in_flight_answer === selectedKey) {
-        questionObj.in_flight_answer = null;
-      }
+        if (questionObj.in_flight_answer === selectedKey) {
+          questionObj.in_flight_answer = null;
+        }
 
-      if (res.status === 401) {
-        window.location.replace('/student-login.html');
-        return false;
-      }
-      if (res.status === 403) {
-        const forbiddenData = await res.json().catch(() => ({}));
-        if (forbiddenData.must_change_password) {
-          window.location.replace('/student-change-password.html');
+        if (res.status === 401) {
+          window.location.replace('/student-login.html');
           return false;
+        }
+        if (res.status === 403) {
+          const forbiddenData = await res.json().catch(() => ({}));
+          if (forbiddenData.must_change_password) {
+            window.location.replace('/student-change-password.html');
+            return false;
+          }
+          if (seq === questionObj.save_seq) {
+            questionObj.save_state = 'error';
+            questionObj.save_error = forbiddenData.message || 'Not authorized to save this answer.';
+            updateActiveQuestionNavButton(questionObj);
+            updateSaveStatusBanner();
+          }
+          return false;
+        }
+
+        const ansData = await res.json().catch(() => ({}));
+        if (
+          res.status === 409 &&
+          (ansData.code === 'ATTEMPT_EXPIRED' ||
+            ansData.code === 'ATTEMPT_ALREADY_SUBMITTED' ||
+            ansData.code === 'ATTEMPT_CANCELLED' ||
+            ansData.code === 'QUESTION_PHASE_LOCKED' ||
+            ansData.code === 'QUESTION_NOT_YET_AVAILABLE')
+        ) {
+          await syncAttemptTimerFromServer();
+          return false;
+        }
+
+        if (seq !== questionObj.save_seq) {
+          // Newer answer selection superseded this in-flight request
+          return false;
+        }
+
+        if (!res.ok || !ansData.saved) {
+          questionObj.save_state = 'error';
+          questionObj.save_error =
+            ansData.message || `Unable to save answer for Question ${questionNumber}.`;
+          updateActiveQuestionNavButton(questionObj);
+          updateSaveStatusBanner();
+          return false;
+        }
+
+        questionObj.saved_answer = ansData.saved.selected_answer;
+        questionObj.selected_answer = ansData.saved.selected_answer;
+        questionObj.pending_answer = null;
+        questionObj.save_state = 'saved';
+        questionObj.save_error = '';
+        if (examQuestionSubhint && isQuestionPhaseActive(activeAttempt)) {
+          examQuestionSubhint.textContent = `Answer saved (${questionObj.saved_answer}). You can advance now or revise until time expires.`;
+        }
+        updateActiveQuestionNavButton(questionObj);
+        updateSaveStatusBanner();
+        return true;
+      } catch {
+        if (questionObj.in_flight_answer === selectedKey) {
+          questionObj.in_flight_answer = null;
         }
         if (seq === questionObj.save_seq) {
           questionObj.save_state = 'error';
-          questionObj.save_error = forbiddenData.message || 'Not authorized to save this answer.';
-          renderQuestionNavigation();
+          questionObj.save_error = `Connection error saving Question ${questionNumber}. Reconnect and click Retry Save.`;
+          updateActiveQuestionNavButton(questionObj);
           updateSaveStatusBanner();
         }
         return false;
+      } finally {
+        if (seq === questionObj.save_seq) {
+          questionObj.in_flight_promise = null;
+        }
       }
+    })();
 
-      const ansData = await res.json().catch(() => ({}));
-      if (
-        res.status === 409 &&
-        (ansData.code === 'ATTEMPT_EXPIRED' ||
-          ansData.code === 'ATTEMPT_ALREADY_SUBMITTED' ||
-          ansData.code === 'ATTEMPT_CANCELLED' ||
-          ansData.code === 'QUESTION_PHASE_LOCKED' ||
-          ansData.code === 'QUESTION_NOT_YET_AVAILABLE')
-      ) {
-        await syncAttemptTimerFromServer();
-        return false;
-      }
-
-      if (seq !== questionObj.save_seq) {
-        // Newer answer selection superseded this in-flight request
-        return false;
-      }
-
-      if (!res.ok || !ansData.saved) {
-        questionObj.save_state = 'error';
-        questionObj.save_error =
-          ansData.message || `Unable to save answer for Question ${questionNumber}.`;
-        renderQuestionNavigation();
-        updateSaveStatusBanner();
-        return false;
-      }
-
-      questionObj.saved_answer = ansData.saved.selected_answer;
-      questionObj.selected_answer = ansData.saved.selected_answer;
-      questionObj.pending_answer = null;
-      questionObj.save_state = 'saved';
-      questionObj.save_error = '';
-      renderQuestionNavigation();
-      updateSaveStatusBanner();
-      return true;
-    } catch {
-      if (questionObj.in_flight_answer === selectedKey) {
-        questionObj.in_flight_answer = null;
-      }
-      if (seq === questionObj.save_seq) {
-        questionObj.save_state = 'error';
-        questionObj.save_error = `Connection error saving Question ${questionNumber}. Reconnect and click Retry Save.`;
-        renderQuestionNavigation();
-        updateSaveStatusBanner();
-      }
-      return false;
-    }
+    questionObj.in_flight_promise = saveTask;
+    return saveTask;
   }
 
   async function retryUnsavedAnswers() {
@@ -1438,6 +1661,47 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (q.pending_answer && q.save_state === 'error') {
         await persistAnswer(q, q.pending_answer, idx + 1);
       }
+    }
+  }
+
+  function updateActiveQuestionNavButton(questionObj) {
+    if (!activeAttempt || !questionNavGrid || !questionObj) return;
+    if (isQuestionPhaseActive(activeAttempt)) {
+      const currentOrder = Number(activeAttempt.current_question_order || 1);
+      const navBtns = questionNavGrid.querySelectorAll('.q-nav-btn');
+      const targetBtn = navBtns[currentOrder - 1];
+      if (targetBtn) {
+        const isAns = Boolean(questionObj.selected_answer);
+        targetBtn.classList.toggle('is-answered', isAns);
+        targetBtn.classList.toggle('is-unanswered', !isAns);
+      }
+      if (examProgressText) {
+        const progress = activeAttempt.question_progress || [];
+        const answeredCount = progress.filter((p) =>
+          p.question_order === currentOrder
+            ? Boolean(questionObj.selected_answer)
+            : Boolean(p.is_answered)
+        ).length;
+        const total = progress.length || Number(activeAttempt.total_questions || 1);
+        examProgressText.textContent = `Question ${currentOrder} of ${total} · Answered ${answeredCount}`;
+      }
+      return;
+    }
+    const questions = activeAttempt.questions || [];
+    const navBtns = questionNavGrid.querySelectorAll('.q-nav-btn');
+    const targetBtn = navBtns[currentQuestionIndex];
+    if (targetBtn) {
+      const isAns = Boolean(questionObj.selected_answer);
+      targetBtn.classList.toggle('is-answered', isAns);
+      targetBtn.classList.toggle('is-unanswered', !isAns);
+      targetBtn.classList.toggle('is-pending-error', questionObj.save_state === 'error');
+    }
+    if (examProgressText) {
+      const answeredCount = questions.filter((item) => Boolean(item.selected_answer)).length;
+      const unansweredCount = Math.max(0, questions.length - answeredCount);
+      examProgressText.textContent = isReviewPhaseActive(activeAttempt)
+        ? `Review: ${answeredCount} Answered · ${unansweredCount} Unanswered`
+        : `Answered ${answeredCount} of ${questions.length}`;
     }
   }
 
@@ -1640,7 +1904,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             : `Updated selection (${optionId}). Saving...`;
         }
         applyExamPhaseBanner();
-        renderQuestionNavigation();
+        updateActiveQuestionNavButton(q);
         persistAnswer(q, optionId, questionNumber);
       });
 
@@ -1808,7 +2072,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     const attempt = data.attempt;
 
     if (attempt && attempt.status === 'in_progress') {
-      // Automatically restore active attempt & remaining timer on page refresh
+      // Restore active attempt immediately if questions were already included, avoiding extra round-trip
+      if (Array.isArray(attempt.questions)) {
+        renderExamAttempt(attempt);
+        return;
+      }
       const activeRes = await fetch(`/api/student/attempts/${attempt.id}`, {
         method: 'GET',
         credentials: 'same-origin',
@@ -1945,6 +2213,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       advanceRetryCount = 0;
       await syncAttemptTimerFromServer();
       if (!examLocked) {
+        await flushPendingViolations();
         await retryUnsavedAnswers();
       }
     });

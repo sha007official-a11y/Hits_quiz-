@@ -49,6 +49,7 @@ router.get('/', async (req, res, next) => {
       quizId: query.quizId || null,
       search: query.search || '',
       status: query.status || '',
+      skipReconcile: true,
     });
     return res.status(200).json({
       status: 'ok',

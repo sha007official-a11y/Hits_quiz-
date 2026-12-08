@@ -126,14 +126,19 @@ async function assignAttemptQuestions(attemptId, existingClient = null) {
     const bankIds = bankRes.rows.map((row) => row.id);
     const selectedIds = shuffleCrypto(bankIds).slice(0, quiz.total_questions);
 
-    for (let index = 0; index < selectedIds.length; index += 1) {
-      const questionId = selectedIds[index];
-      const randomizedOptionOrder = JSON.stringify(shuffleCrypto(OPTION_KEYS));
+    if (selectedIds.length > 0) {
+      const orders = [];
+      const optionOrders = [];
+      for (let index = 0; index < selectedIds.length; index += 1) {
+        orders.push(index + 1);
+        optionOrders.push(JSON.stringify(shuffleCrypto(OPTION_KEYS)));
+      }
       await client.query(
         `INSERT INTO exam_attempt_questions (attempt_id, question_id, question_order, option_order)
-         VALUES ($1, $2, $3, $4)
+         SELECT $1, u.question_id, u.question_order, u.option_order
+         FROM UNNEST($2::int[], $3::int[], $4::text[]) AS u(question_id, question_order, option_order)
          ON CONFLICT (attempt_id, question_id) DO NOTHING`,
-        [attemptId, questionId, index + 1, randomizedOptionOrder]
+        [attemptId, selectedIds, orders, optionOrders]
       );
     }
 
@@ -259,6 +264,92 @@ async function getPerQuestionProgressSummary(attemptId, currentOrder, existingCl
   });
 }
 
+async function getPerQuestionBundle(attemptId, currentOrder, existingClient = null) {
+  const rows = await queryAll(
+    `SELECT
+       eaq.question_order,
+       (sa.selected_answer IS NOT NULL) AS is_answered,
+       (eaq.completed_at IS NOT NULL) AS is_completed,
+       CASE WHEN eaq.question_order = $2 THEN eaq.question_id ELSE NULL END AS question_id,
+       CASE WHEN eaq.question_order = $2 THEN eaq.option_order ELSE NULL END AS option_order,
+       CASE WHEN eaq.question_order = $2 THEN eaq.started_at ELSE NULL END AS started_at,
+       CASE WHEN eaq.question_order = $2 THEN eaq.expires_at ELSE NULL END AS expires_at,
+       CASE WHEN eaq.question_order = $2 THEN eaq.completed_at ELSE NULL END AS completed_at,
+       q.question_text,
+       q.option_a,
+       q.option_b,
+       q.option_c,
+       q.option_d,
+       CASE WHEN eaq.question_order = $2 THEN COALESCE(qz.marks_per_question, q.marks) ELSE NULL END AS marks,
+       CASE WHEN eaq.question_order = $2 THEN sa.selected_answer ELSE NULL END AS selected_answer,
+       CASE WHEN eaq.question_order = $2 THEN sa.answered_at ELSE NULL END AS answered_at
+     FROM exam_attempt_questions eaq
+     INNER JOIN exam_attempts ea ON ea.id = eaq.attempt_id
+     INNER JOIN quizzes qz ON qz.id = ea.quiz_id
+     LEFT JOIN questions q ON q.id = eaq.question_id AND eaq.question_order = $2
+     LEFT JOIN student_answers sa
+       ON sa.attempt_id = eaq.attempt_id AND sa.question_id = eaq.question_id
+     WHERE eaq.attempt_id = $1
+     ORDER BY eaq.question_order ASC`,
+    [attemptId, currentOrder],
+    existingClient
+  );
+
+  const questions = [];
+  const questionProgress = [];
+
+  for (const row of rows) {
+    const order = Number(row.question_order);
+    let state = 'upcoming';
+    if (order === Number(currentOrder)) {
+      state = 'current';
+    } else if (order < Number(currentOrder) || row.is_completed) {
+      state = 'completed';
+    }
+    questionProgress.push({
+      question_order: order,
+      is_answered: Boolean(row.is_answered),
+      state,
+    });
+
+    if (order === Number(currentOrder) && row.question_id) {
+      const optionMap = {
+        A: row.option_a,
+        B: row.option_b,
+        C: row.option_c,
+        D: row.option_d,
+      };
+      const optOrder = JSON.parse(row.option_order);
+      questions.push({
+        question_id: row.question_id,
+        question_number: order,
+        question_order: order,
+        question_text: row.question_text,
+        marks: Number(row.marks || 0),
+        option_order: optOrder,
+        options: optOrder.map((key, idx) => ({
+          option_id: key,
+          option_key: key,
+          display_label: OPTION_KEYS[idx] || key,
+          text: optionMap[key],
+        })),
+        selected_answer: row.selected_answer || null,
+        is_answered: Boolean(row.selected_answer),
+        answered_at:
+          row.answered_at instanceof Date ? row.answered_at.toISOString() : row.answered_at || null,
+        started_at:
+          row.started_at instanceof Date ? row.started_at.toISOString() : row.started_at || null,
+        expires_at:
+          row.expires_at instanceof Date ? row.expires_at.toISOString() : row.expires_at || null,
+        completed_at:
+          row.completed_at instanceof Date ? row.completed_at.toISOString() : row.completed_at || null,
+      });
+    }
+  }
+
+  return { questions, questionProgress };
+}
+
 module.exports = {
   OPTION_KEYS,
   shuffleCrypto,
@@ -266,4 +357,5 @@ module.exports = {
   assignAttemptQuestions,
   getStudentAttemptQuestions,
   getPerQuestionProgressSummary,
+  getPerQuestionBundle,
 };

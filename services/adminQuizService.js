@@ -723,24 +723,20 @@ async function deleteQuizPermanently(quizId, { confirmTitle } = {}) {
 
     await finalizeAllExpiredAttemptsTx(client, id);
 
-    const activeRow = await queryOne(
-      "SELECT COUNT(*)::int AS count FROM exam_attempts WHERE quiz_id = $1 AND status = 'in_progress'",
+    const attemptRows = await queryAll(
+      'SELECT id, status FROM exam_attempts WHERE quiz_id = $1 FOR UPDATE',
       [id],
       client
     );
-    if (activeRow && activeRow.count > 0) {
+    const activeAttemptsCount = attemptRows.filter((r) => r.status === 'in_progress').length;
+    if (activeAttemptsCount > 0) {
       throw createQuizError(
-        `Cannot delete quiz "${expectedTitle}": ${activeRow.count} active student attempt(s) are currently in progress. Close the quiz or wait until active attempts conclude.`,
+        `Cannot delete quiz "${expectedTitle}": ${activeAttemptsCount} active student attempt(s) are currently in progress. Close the quiz or wait until active attempts conclude.`,
         409,
         'ACTIVE_ATTEMPTS_EXIST'
       );
     }
 
-    const attemptRows = await queryAll(
-      'SELECT id FROM exam_attempts WHERE quiz_id = $1 FOR UPDATE',
-      [id],
-      client
-    );
     const attemptIds = attemptRows.map((r) => r.id);
 
     const resultCountRow = await queryOne(

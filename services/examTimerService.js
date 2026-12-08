@@ -153,17 +153,27 @@ async function markQuestionCompletedTx(client, attemptId, questionOrder, complet
 async function reconcileAttemptLifecycleTx(
   attemptId,
   existingClient = null,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  options = {}
 ) {
+  const {
+    prefetchedAttempt = null,
+    prefetchedQuiz = null,
+    skipStampCheck = false,
+  } = options || {};
+
   return withTransaction(async (client) => {
-    const attempt = await queryOne(
-      `SELECT ${ATTEMPT_SELECT_COLUMNS}
-       FROM exam_attempts
-       WHERE id = $1
-       FOR UPDATE`,
-      [attemptId],
-      client
-    );
+    const attempt =
+      prefetchedAttempt && Number(prefetchedAttempt.id) === Number(attemptId)
+        ? prefetchedAttempt
+        : await queryOne(
+            `SELECT ${ATTEMPT_SELECT_COLUMNS}
+             FROM exam_attempts
+             WHERE id = $1
+             FOR UPDATE`,
+            [attemptId],
+            client
+          );
     if (!attempt) {
       throw createTimerError('Exam attempt not found.', 404);
     }
@@ -185,11 +195,59 @@ async function reconcileAttemptLifecycleTx(
       return { attempt, changed: false, autoSubmitted: false };
     }
 
-    const quiz = await queryOne(
-      'SELECT id, total_questions, timer_mode, per_question_seconds, review_period_seconds FROM quizzes WHERE id = $1',
-      [attempt.quiz_id],
-      client
-    );
+    const fastPhaseStartMs = toMs(attempt.phase_started_at);
+    const fastPhaseExpMs = toMs(attempt.phase_expires_at);
+    const fastExpiresMs = toMs(attempt.expires_at);
+    const fastRevStartMs = toMs(attempt.review_started_at);
+    const fastRevExpMs = toMs(attempt.review_expires_at);
+
+    if (
+      attempt.current_phase === 'question' &&
+      fastPhaseStartMs !== null &&
+      fastPhaseExpMs !== null &&
+      fastExpiresMs !== null &&
+      nowMs < fastPhaseExpMs
+    ) {
+      if (!skipStampCheck) {
+        const currentOrd = Math.max(1, Number(attempt.current_question_order) || 1);
+        await client.query(
+          `UPDATE exam_attempt_questions
+           SET started_at = COALESCE(started_at, $1),
+               expires_at = COALESCE(expires_at, $2)
+           WHERE attempt_id = $3
+             AND question_order = $4
+             AND (started_at IS NULL OR expires_at IS NULL)`,
+          [
+            new Date(fastPhaseStartMs).toISOString(),
+            new Date(fastPhaseExpMs).toISOString(),
+            attempt.id,
+            currentOrd,
+          ]
+        );
+      }
+      return { attempt, changed: false, autoSubmitted: false };
+    }
+
+    if (
+      attempt.current_phase === 'review' &&
+      fastPhaseStartMs !== null &&
+      fastPhaseExpMs !== null &&
+      fastExpiresMs !== null &&
+      fastRevStartMs !== null &&
+      fastRevExpMs !== null &&
+      nowMs < fastRevExpMs
+    ) {
+      return { attempt, changed: false, autoSubmitted: false };
+    }
+
+    const quiz =
+      prefetchedQuiz && Number(prefetchedQuiz.id) === Number(attempt.quiz_id)
+        ? prefetchedQuiz
+        : await queryOne(
+            'SELECT id, total_questions, timer_mode, per_question_seconds, review_period_seconds FROM quizzes WHERE id = $1',
+            [attempt.quiz_id],
+            client
+          );
     const eaqRows = await queryAll(
       `SELECT id, question_id, question_order, started_at, expires_at, completed_at
        FROM exam_attempt_questions

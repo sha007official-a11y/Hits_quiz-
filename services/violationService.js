@@ -42,10 +42,17 @@ async function recordAttemptViolation(studentId, attemptId, payload = {}) {
 
   return withTransaction(async (client) => {
     const attemptRes = await client.query(
-      `SELECT id, student_id, quiz_id, started_at, expires_at, submitted_at, score, status, violation_count
-       FROM exam_attempts
-       WHERE id = $1
-       FOR UPDATE`,
+      `SELECT ea.id, ea.student_id, ea.quiz_id, ea.started_at, ea.expires_at, ea.submitted_at,
+              ea.score, ea.status, ea.violation_count, ea.timer_mode, ea.per_question_seconds,
+              ea.review_period_seconds, ea.current_phase, ea.current_question_order,
+              ea.phase_started_at, ea.phase_expires_at, ea.review_started_at, ea.review_expires_at,
+              qz.id AS qz_id, qz.title AS qz_title, qz.duration_minutes AS qz_duration_minutes,
+              qz.total_questions AS qz_total_questions, qz.total_marks AS qz_total_marks,
+              qz.results_released AS qz_results_released
+       FROM exam_attempts ea
+       LEFT JOIN quizzes qz ON qz.id = ea.quiz_id
+       WHERE ea.id = $1
+       FOR UPDATE OF ea`,
       [id]
     );
     const attempt = attemptRes.rows[0];
@@ -59,11 +66,16 @@ async function recordAttemptViolation(studentId, attemptId, payload = {}) {
       );
     }
 
-    const quizRes = await client.query(
-      'SELECT id, title, duration_minutes, total_questions, total_marks, results_released FROM quizzes WHERE id = $1',
-      [attempt.quiz_id]
-    );
-    const quiz = quizRes.rows[0];
+    const quiz = attempt.qz_id
+      ? {
+          id: attempt.qz_id,
+          title: attempt.qz_title,
+          duration_minutes: attempt.qz_duration_minutes,
+          total_questions: attempt.qz_total_questions,
+          total_marks: attempt.qz_total_marks,
+          results_released: attempt.qz_results_released,
+        }
+      : null;
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
 
@@ -80,7 +92,11 @@ async function recordAttemptViolation(studentId, attemptId, payload = {}) {
     }
 
     if (attempt.status === 'in_progress') {
-      const reconciled = await reconcileAttemptLifecycleTx(id, client, nowMs);
+      const reconciled = await reconcileAttemptLifecycleTx(id, client, nowMs, {
+        prefetchedAttempt: attempt,
+        prefetchedQuiz: quiz,
+        skipStampCheck: true,
+      });
       if (reconciled.autoSubmitted || reconciled.attempt.status !== 'in_progress') {
         const finalizedAttempt = reconciled.attempt;
         return {
@@ -120,26 +136,28 @@ async function recordAttemptViolation(studentId, attemptId, payload = {}) {
       };
     }
 
-    const latestRes = await client.query(
-      `SELECT id, violation_type, violation_count, occurred_at
-       FROM exam_violations
-       WHERE attempt_id = $1 AND severity = 'confirmed'
-       ORDER BY id DESC
-       LIMIT 1`,
-      [id]
-    );
-    const latest = latestRes.rows[0];
-    if (latest && latest.occurred_at) {
-      const lastMs = new Date(latest.occurred_at).getTime();
-      if (!Number.isNaN(lastMs) && nowMs - lastMs < DUPLICATE_EVENT_WINDOW_MS) {
-        return {
-          counted: false,
-          duplicateIgnored: true,
-          cancelled: false,
-          violation_count: attempt.violation_count || 0,
-          max_violations: MAX_CONFIRMED_VIOLATIONS,
-          attempt_status: attempt.status,
-        };
+    if ((attempt.violation_count || 0) > 0) {
+      const latestRes = await client.query(
+        `SELECT id, violation_type, violation_count, occurred_at
+         FROM exam_violations
+         WHERE attempt_id = $1 AND severity = 'confirmed'
+         ORDER BY id DESC
+         LIMIT 1`,
+        [id]
+      );
+      const latest = latestRes.rows[0];
+      if (latest && latest.occurred_at) {
+        const lastMs = new Date(latest.occurred_at).getTime();
+        if (!Number.isNaN(lastMs) && nowMs - lastMs < DUPLICATE_EVENT_WINDOW_MS) {
+          return {
+            counted: false,
+            duplicateIgnored: true,
+            cancelled: false,
+            violation_count: attempt.violation_count || 0,
+            max_violations: MAX_CONFIRMED_VIOLATIONS,
+            attempt_status: attempt.status,
+          };
+        }
       }
     }
 

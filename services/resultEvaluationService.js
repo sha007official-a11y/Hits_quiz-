@@ -213,27 +213,60 @@ async function buildEvaluatedSummary(attemptId, targetStatus, submittedAtIso, cl
 
   const resultId = Number(insertRes.rows[0].id);
 
-  for (const item of evaluatedItems) {
+  if (evaluatedItems.length > 0) {
+    const resIds = [];
+    const stuIds = [];
+    const quizIds = [];
+    const attIds = [];
+    const qIds = [];
+    const orders = [];
+    const selOpts = [];
+    const corOpts = [];
+    const ansStatuses = [];
+    const awardedArr = [];
+    const maxArr = [];
+    const evalTimes = [];
+
+    for (const item of evaluatedItems) {
+      resIds.push(resultId);
+      stuIds.push(attempt.student_id);
+      quizIds.push(attempt.quiz_id);
+      attIds.push(attempt.id);
+      qIds.push(item.question_id);
+      orders.push(item.question_order);
+      selOpts.push(item.selected_option_id);
+      corOpts.push(item.correct_option_id);
+      ansStatuses.push(item.answer_status);
+      awardedArr.push(item.marks_awarded);
+      maxArr.push(item.max_marks);
+      evalTimes.push(evaluatedAtIso);
+    }
+
     await client.query(
       `INSERT INTO question_evaluations (
          result_id, student_id, quiz_id, attempt_id, question_id, question_order,
          selected_option_id, correct_option_id, answer_status,
          marks_awarded, max_marks, evaluated_at
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+       )
+       SELECT *
+       FROM UNNEST(
+         $1::int[], $2::int[], $3::int[], $4::int[], $5::int[], $6::int[],
+         $7::text[], $8::text[], $9::text[], $10::double precision[], $11::double precision[], $12::timestamptz[]
+       )
        ON CONFLICT (attempt_id, question_id) DO NOTHING`,
       [
-        resultId,
-        attempt.student_id,
-        attempt.quiz_id,
-        attempt.id,
-        item.question_id,
-        item.question_order,
-        item.selected_option_id,
-        item.correct_option_id,
-        item.answer_status,
-        item.marks_awarded,
-        item.max_marks,
-        evaluatedAtIso,
+        resIds,
+        stuIds,
+        quizIds,
+        attIds,
+        qIds,
+        orders,
+        selOpts,
+        corOpts,
+        ansStatuses,
+        awardedArr,
+        maxArr,
+        evalTimes,
       ]
     );
   }
@@ -529,9 +562,11 @@ async function reconcileExpiredBeforeAdminRead(quizId = null, existingClient = n
   return finalizeAllExpiredAttemptsTx(existingClient, quizId);
 }
 
-async function getAdminResultsOverview() {
-  await reconcileExpiredBeforeAdminRead();
-  await backfillMissingResultsTx();
+async function getAdminResultsOverview({ client = null, skipReconcile = false } = {}) {
+  if (!skipReconcile) {
+    await reconcileExpiredBeforeAdminRead(null, client);
+    await backfillMissingResultsTx(client);
+  }
   const row = await queryOne(
     `SELECT
        (SELECT COUNT(DISTINCT student_id)::int FROM exam_attempts) AS total_students_attempted,
@@ -541,7 +576,9 @@ async function getAdminResultsOverview() {
        (SELECT COUNT(DISTINCT quiz_id)::int FROM exam_results) AS quizzes_with_results,
        (SELECT COUNT(*)::int FROM students WHERE is_active = 1) AS total_registered_students,
        (SELECT ROUND(COALESCE(AVG(marks_obtained), 0)::numeric, 2)::double precision FROM exam_results) AS average_marks,
-       (SELECT ROUND(COALESCE(AVG(percentage), 0)::numeric, 2)::double precision FROM exam_results) AS average_percentage`
+       (SELECT ROUND(COALESCE(AVG(percentage), 0)::numeric, 2)::double precision FROM exam_results) AS average_percentage`,
+    [],
+    client
   );
   return {
     totalStudentsAttempted: Number(row.total_students_attempted || 0),
@@ -565,10 +602,12 @@ async function listAdminResults(filterOrQuizId = null) {
     opts.quizId !== null && opts.quizId !== undefined && opts.quizId !== ''
       ? Number.parseInt(opts.quizId, 10)
       : null;
-  await reconcileExpiredBeforeAdminRead(
-    Number.isInteger(filterQuizId) && filterQuizId > 0 ? filterQuizId : null
-  );
-  await backfillMissingResultsTx();
+  if (!opts.skipReconcile) {
+    await reconcileExpiredBeforeAdminRead(
+      Number.isInteger(filterQuizId) && filterQuizId > 0 ? filterQuizId : null
+    );
+    await backfillMissingResultsTx();
+  }
 
   const conditions = [];
   const params = [];
@@ -891,12 +930,14 @@ async function deleteAllResultsForQuiz(quizId) {
     }
 
     const counts = await deleteAttemptsByIdsTx(client, id, attemptRows);
+    const overview = await getAdminResultsOverview({ client, skipReconcile: true });
     return {
       quiz_id: id,
       quiz_title: quiz.title,
       deleted_attempts: counts.deletedAttempts,
       deleted_results: counts.deletedResults,
       deleted_students: counts.deletedStudents,
+      overview,
     };
   });
 }
@@ -949,6 +990,7 @@ async function deleteSelectedResultsForQuiz(quizId, studentIds) {
     }
 
     const counts = await deleteAttemptsByIdsTx(client, id, attemptRows);
+    const overview = await getAdminResultsOverview({ client, skipReconcile: true });
     return {
       quiz_id: id,
       quiz_title: quiz.title,
@@ -956,6 +998,7 @@ async function deleteSelectedResultsForQuiz(quizId, studentIds) {
       deleted_attempts: counts.deletedAttempts,
       deleted_results: counts.deletedResults,
       deleted_students: counts.deletedStudents,
+      overview,
     };
   });
 }
