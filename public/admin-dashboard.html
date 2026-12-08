@@ -1143,158 +1143,175 @@
 
           <div id="resultsAlert" class="form-alert" role="alert" hidden></div>
 
-          <!-- Overview Cards -->
-          <div class="admin-results-overview-grid" style="margin-bottom: 1.5rem;">
-            <article class="stat-card">
-              <span class="stat-label">Students Attempted</span>
-              <strong id="overviewAttemptedStudents" class="stat-value">0</strong>
-            </article>
-            <article class="stat-card">
-              <span class="stat-label">Submitted Attempts</span>
-              <strong id="overviewSubmittedAttempts" class="stat-value">0</strong>
-            </article>
-            <article class="stat-card">
-              <span class="stat-label">Cancelled Attempts</span>
-              <strong id="overviewCancelledAttempts" class="stat-value">0</strong>
-            </article>
-            <article class="stat-card">
-              <span class="stat-label">Average Score</span>
-              <strong id="overviewAverageScore" class="stat-value">0 (0%)</strong>
-            </article>
-            <article class="stat-card">
-              <span class="stat-label">Quizzes With Results</span>
-              <strong id="overviewQuizzesWithResults" class="stat-value">0</strong>
-            </article>
-          </div>
-
-          <!-- Quiz Results & Release List -->
-          <h3 class="section-subtitle" style="font-weight: 700; color: #1e3a8a; margin-bottom: 0.75rem;">
-            Quiz Results &amp; Release Controls
-          </h3>
-          <div class="table-responsive" style="margin-bottom: 1.5rem;">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Quiz Title</th>
-                  <th>Quiz Status</th>
-                  <th>Assigned / Attempted Students</th>
-                  <th>Submitted</th>
-                  <th>Cancelled</th>
-                  <th>Release Status</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody id="adminQuizReleaseTableBody">
-                <tr>
-                  <td colspan="7" class="table-empty">Loading quizzes...</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-
-          <!-- Search & Filter Controls -->
-          <div class="results-filter-bar" style="margin-bottom: 0.9rem;">
-            <div class="results-filter-group">
-              <label for="resultsQuizFilter" class="results-filter-label">Quiz:</label>
-              <select id="resultsQuizFilter" class="form-input results-filter-control">
-                <option value="">All Quizzes</option>
-              </select>
+          <!-- Initial Quiz-Wise Results Directory -->
+          <div id="resultsQuizDirectoryPanel">
+            <!-- Overview Cards -->
+            <div class="admin-results-overview-grid" style="margin-bottom: 1.5rem;">
+              <article class="stat-card">
+                <span class="stat-label">Students Attempted</span>
+                <strong id="overviewAttemptedStudents" class="stat-value">0</strong>
+              </article>
+              <article class="stat-card">
+                <span class="stat-label">Submitted Attempts</span>
+                <strong id="overviewSubmittedAttempts" class="stat-value">0</strong>
+              </article>
+              <article class="stat-card">
+                <span class="stat-label">Cancelled Attempts</span>
+                <strong id="overviewCancelledAttempts" class="stat-value">0</strong>
+              </article>
+              <article class="stat-card">
+                <span class="stat-label">Average Score</span>
+                <strong id="overviewAverageScore" class="stat-value">0 (0%)</strong>
+              </article>
+              <article class="stat-card">
+                <span class="stat-label">Quizzes With Results</span>
+                <strong id="overviewQuizzesWithResults" class="stat-value">0</strong>
+              </article>
             </div>
-            <div class="results-filter-group">
-              <label for="resultsStatusFilter" class="results-filter-label">Status:</label>
-              <select id="resultsStatusFilter" class="form-input results-filter-control">
-                <option value="">All Statuses</option>
-                <option value="submitted">Submitted</option>
-                <option value="auto_submitted">Expired (Auto-Submitted)</option>
-                <option value="cancelled">Cancelled</option>
-                <option value="in_progress">In Progress</option>
-              </select>
-            </div>
-            <div class="results-filter-group results-search-group">
-              <label for="resultsSearchInput" class="results-filter-label">Search:</label>
-              <input
-                type="search"
-                id="resultsSearchInput"
-                class="form-input results-filter-control"
-                placeholder="Student name or roll number..."
-              />
-              <button type="button" id="resultsSearchBtn" class="btn btn-primary btn-sm">
-                Search
-              </button>
-              <button type="button" id="clearResultsFilterBtn" class="btn btn-outline btn-sm">
-                Reset
+
+            <div class="results-directory-toolbar">
+              <div>
+                <h3 class="section-subtitle" style="font-weight: 700; color: #1e3a8a; margin: 0;">
+                  Quizzes &amp; Attempt Summaries
+                </h3>
+                <p class="auth-helper-note" style="margin: 0.2rem 0 0;">
+                  Select a quiz card to inspect student results, detailed evaluations, CSV export, and deletion controls.
+                </p>
+              </div>
+              <button type="button" id="refreshQuizDirectoryBtn" class="btn btn-outline btn-sm">
+                Refresh Quizzes
               </button>
             </div>
-            <button type="button" id="refreshResultsBtn" class="btn btn-outline btn-sm">
-              Refresh
-            </button>
-            <button type="button" id="exportResultsCsvBtn" class="btn btn-secondary btn-sm">
-              Export CSV
-            </button>
-          </div>
 
-          <p id="selectedQuizResultsLabel" class="section-subtitle" style="margin-bottom: 0.65rem; font-weight: 600;">
-            Showing results for: All Quizzes
-          </p>
-          <p id="adminResultsLoading" class="loading-text" hidden>Loading student results...</p>
-
-          <div id="resultsBulkActionBar" class="bulk-action-bar">
-            <span id="selectedResultsCountLabel" class="auth-helper-note">0 students selected</span>
-            <span id="resultsDeleteScopeHint" class="auth-helper-note">
-              Select student rows or use Select All in the table header to delete results.
-            </span>
-            <button type="button" id="deleteResultsBtn" class="btn btn-danger btn-sm" disabled>
-              Delete
-            </button>
-          </div>
-
-          <div id="deleteResultsConfirmBox" class="confirm-delete-box" hidden>
-            <p id="deleteResultsConfirmText" class="confirm-delete-text"></p>
-            <p id="deleteResultsImpactWarning" class="auth-helper-note" style="margin: 0; color: #7f1d1d;"></p>
-            <div class="table-actions">
-              <button type="button" id="confirmDeleteResultsBtn" class="btn btn-danger btn-sm">
-                Confirm Delete Results
-              </button>
-              <button type="button" id="cancelDeleteResultsBtn" class="btn btn-outline btn-sm">
-                Cancel
-              </button>
+            <div id="adminQuizResultsCardGrid" class="quiz-results-card-grid">
+              <div class="table-empty">Loading quizzes...</div>
             </div>
           </div>
 
-          <!-- Student Results Table -->
-          <div class="table-responsive">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th style="width: 72px;">
-                    <label class="checkbox-inline" style="margin: 0; gap: 0.35rem; font-size: 0.85rem; font-weight: 600;">
-                      <input type="checkbox" id="selectAllResultsCheckbox" aria-label="Select All" />
-                      <span>All</span>
-                    </label>
-                  </th>
-                  <th>Student</th>
-                  <th>Roll Number</th>
-                  <th>Email</th>
-                  <th>Quiz</th>
-                  <th>Status</th>
-                  <th>Total Qs</th>
-                  <th>Correct</th>
-                  <th>Wrong</th>
-                  <th>Unanswered</th>
-                  <th>Marks</th>
-                  <th>Percentage</th>
-                  <th>Violations</th>
-                  <th>Submitted At</th>
-                  <th>Release</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody id="adminResultsTableBody">
-                <tr>
-                  <td colspan="16" class="table-empty">Loading results...</td>
-                </tr>
-              </tbody>
-            </table>
+          <!-- Dedicated Quiz-Specific Results View -->
+          <div id="resultsQuizDetailView" hidden>
+            <div class="results-quiz-header">
+              <div class="results-quiz-header-left">
+                <button type="button" id="backToQuizzesBtn" class="btn btn-outline btn-sm">
+                  &larr; Back to Quizzes
+                </button>
+                <div class="results-quiz-title-wrap">
+                  <h3 id="selectedQuizResultsTitle" class="results-quiz-title">Quiz Results</h3>
+                  <p id="selectedQuizResultsMeta" class="auth-helper-note" style="margin: 0;">
+                    Loading quiz summary...
+                  </p>
+                </div>
+              </div>
+              <div class="results-quiz-header-actions">
+                <button type="button" id="selectedQuizReleaseBtn" class="btn btn-primary btn-sm" hidden>
+                  Release Results
+                </button>
+              </div>
+            </div>
+
+            <!-- Search & Filter Controls -->
+            <div class="results-filter-bar" style="margin-bottom: 0.9rem;">
+              <div class="results-filter-group">
+                <label for="resultsQuizFilter" class="results-filter-label">Switch Quiz:</label>
+                <select id="resultsQuizFilter" class="form-input results-filter-control">
+                  <option value="">Select a quiz...</option>
+                </select>
+              </div>
+              <div class="results-filter-group">
+                <label for="resultsStatusFilter" class="results-filter-label">Status:</label>
+                <select id="resultsStatusFilter" class="form-input results-filter-control">
+                  <option value="">All Statuses</option>
+                  <option value="submitted">Submitted</option>
+                  <option value="auto_submitted">Expired (Auto-Submitted)</option>
+                  <option value="cancelled">Cancelled</option>
+                  <option value="in_progress">In Progress</option>
+                </select>
+              </div>
+              <div class="results-filter-group results-search-group">
+                <label for="resultsSearchInput" class="results-filter-label">Search:</label>
+                <input
+                  type="search"
+                  id="resultsSearchInput"
+                  class="form-input results-filter-control"
+                  placeholder="Student name or roll number..."
+                />
+                <button type="button" id="resultsSearchBtn" class="btn btn-primary btn-sm">
+                  Search
+                </button>
+                <button type="button" id="clearResultsFilterBtn" class="btn btn-outline btn-sm">
+                  Reset
+                </button>
+              </div>
+              <button type="button" id="refreshResultsBtn" class="btn btn-outline btn-sm">
+                Refresh
+              </button>
+              <button type="button" id="exportResultsCsvBtn" class="btn btn-secondary btn-sm">
+                Export CSV
+              </button>
+            </div>
+
+            <p id="selectedQuizResultsLabel" class="section-subtitle" style="margin-bottom: 0.65rem; font-weight: 600;">
+              Showing results for: Quiz
+            </p>
+            <p id="adminResultsLoading" class="loading-text" hidden>Loading student results...</p>
+
+            <div id="resultsBulkActionBar" class="bulk-action-bar">
+              <span id="selectedResultsCountLabel" class="auth-helper-note">0 students selected</span>
+              <span id="resultsDeleteScopeHint" class="auth-helper-note">
+                Select student rows or use Select All in the table header to delete results.
+              </span>
+              <button type="button" id="deleteResultsBtn" class="btn btn-danger btn-sm" disabled>
+                Delete
+              </button>
+            </div>
+
+            <div id="deleteResultsConfirmBox" class="confirm-delete-box" hidden>
+              <p id="deleteResultsConfirmText" class="confirm-delete-text"></p>
+              <p id="deleteResultsImpactWarning" class="auth-helper-note" style="margin: 0; color: #7f1d1d;"></p>
+              <div class="table-actions">
+                <button type="button" id="confirmDeleteResultsBtn" class="btn btn-danger btn-sm">
+                  Confirm Delete Results
+                </button>
+                <button type="button" id="cancelDeleteResultsBtn" class="btn btn-outline btn-sm">
+                  Cancel
+                </button>
+              </div>
+            </div>
+
+            <!-- Student Results Table -->
+            <div class="table-responsive">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width: 72px;">
+                      <label class="checkbox-inline" style="margin: 0; gap: 0.35rem; font-size: 0.85rem; font-weight: 600;">
+                        <input type="checkbox" id="selectAllResultsCheckbox" aria-label="Select All" />
+                        <span>All</span>
+                      </label>
+                    </th>
+                    <th>Student Name</th>
+                    <th>Register No. / Student ID</th>
+                    <th>Email</th>
+                    <th>Status</th>
+                    <th>Total Qs</th>
+                    <th>Correct</th>
+                    <th>Wrong</th>
+                    <th>Unanswered</th>
+                    <th>Score / Marks</th>
+                    <th>Percentage</th>
+                    <th>Violations</th>
+                    <th>Submitted Date &amp; Time</th>
+                    <th>Release</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="adminResultsTableBody">
+                  <tr>
+                    <td colspan="15" class="table-empty">Select a quiz to view student results.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
 
           <!-- Detailed Answer Review & Violation Audit Panel -->
@@ -1335,6 +1352,6 @@
     </div>
   </footer>
 
-  <script src="/js/admin-dashboard.js"></script>
+  <script src="/js/admin-dashboard.js?v=20261208-quizwise"></script>
 </body>
 </html>

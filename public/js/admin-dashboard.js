@@ -225,7 +225,14 @@ document.addEventListener('DOMContentLoaded', async () => {
   const overviewCancelledAttempts = document.getElementById('overviewCancelledAttempts');
   const overviewAverageScore = document.getElementById('overviewAverageScore');
   const overviewQuizzesWithResults = document.getElementById('overviewQuizzesWithResults');
-  const adminQuizReleaseTableBody = document.getElementById('adminQuizReleaseTableBody');
+  const resultsQuizDirectoryPanel = document.getElementById('resultsQuizDirectoryPanel');
+  const adminQuizResultsCardGrid = document.getElementById('adminQuizResultsCardGrid');
+  const refreshQuizDirectoryBtn = document.getElementById('refreshQuizDirectoryBtn');
+  const resultsQuizDetailView = document.getElementById('resultsQuizDetailView');
+  const backToQuizzesBtn = document.getElementById('backToQuizzesBtn');
+  const selectedQuizResultsTitle = document.getElementById('selectedQuizResultsTitle');
+  const selectedQuizResultsMeta = document.getElementById('selectedQuizResultsMeta');
+  const selectedQuizReleaseBtn = document.getElementById('selectedQuizReleaseBtn');
   const resultsQuizFilter = document.getElementById('resultsQuizFilter');
   const resultsStatusFilter = document.getElementById('resultsStatusFilter');
   const resultsSearchInput = document.getElementById('resultsSearchInput');
@@ -295,6 +302,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   let pendingResultsDeleteAction = null;
   let isDeletingResults = false;
   let hasInitializedResultsQuizFilter = false;
+  let activeResultsQuizId = null;
   let initialDashboardReady = false;
   let resultsFetchSequence = 0;
   let dashboardOverviewDirty = false;
@@ -381,7 +389,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     } else if (resolvedView === 'results') {
       if (initialDashboardReady) {
         resultsViewDirty = false;
-        loadAdminQuizzes().then(() => loadAdminResults());
+        loadAdminQuizzes().then(() =>
+          activeResultsQuizId ? loadAdminResults() : loadResultsOverviewOnly()
+        );
       }
     }
   }
@@ -901,7 +911,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     loadStudents(),
     loadStudentImportFiles(),
     loadQuestionBank(),
-    loadAdminQuizzes().then(() => loadAdminResults()),
+    loadAdminQuizzes().then(() =>
+      activeResultsQuizId ? loadAdminResults() : loadResultsOverviewOnly()
+    ),
     refreshQuizPoolChecklist(),
   ]);
 
@@ -3407,7 +3419,9 @@ document.addEventListener('DOMContentLoaded', async () => {
           return;
         }
         if (quizDetailsPanel) quizDetailsPanel.hidden = true;
-        if (resultsQuizFilter && String(resultsQuizFilter.value) === String(deletedId)) {
+        if (Number(activeResultsQuizId) === Number(deletedId)) {
+          setResultsSubView(null);
+        } else if (resultsQuizFilter && String(resultsQuizFilter.value) === String(deletedId)) {
           resultsQuizFilter.value = '';
           saveResultsQuizFilterValue('');
         }
@@ -3451,39 +3465,120 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
+  function formatResultDateTime(value) {
+    if (!value) return '-';
+    const dt = new Date(value);
+    if (Number.isNaN(dt.getTime())) return String(value);
+    return dt.toLocaleString();
+  }
+
+  function setResultsSubView(quizId) {
+    const numericId = Number.parseInt(quizId, 10);
+    const hasQuiz = Number.isInteger(numericId) && numericId > 0;
+    activeResultsQuizId = hasQuiz ? numericId : null;
+
+    if (resultsQuizDirectoryPanel) {
+      resultsQuizDirectoryPanel.hidden = hasQuiz;
+    }
+    if (resultsQuizDetailView) {
+      resultsQuizDetailView.hidden = !hasQuiz;
+    }
+
+    if (hasQuiz) {
+      if (resultsQuizFilter) {
+        resultsQuizFilter.value = String(numericId);
+      }
+      saveResultsQuizFilterValue(String(numericId));
+      updateSelectedQuizBanner(cachedAdminQuizzes);
+      return;
+    }
+
+    selectedResultKeys.clear();
+    pendingResultsDeleteAction = null;
+    if (deleteResultsConfirmBox) deleteResultsConfirmBox.hidden = true;
+    if (adminResultDetailPanel) adminResultDetailPanel.hidden = true;
+    if (selectAllResultsCheckbox) {
+      selectAllResultsCheckbox.checked = false;
+      selectAllResultsCheckbox.indeterminate = false;
+    }
+    if (resultsQuizFilter) resultsQuizFilter.value = '';
+    if (resultsStatusFilter) resultsStatusFilter.value = '';
+    if (resultsSearchInput) resultsSearchInput.value = '';
+    saveResultsQuizFilterValue('');
+    cachedAdminResults = [];
+    renderAdminResultsRows([]);
+    updateSelectedQuizBanner(cachedAdminQuizzes);
+  }
+
+  async function openQuizResultsView(quizId) {
+    const numericId = Number.parseInt(quizId, 10);
+    if (!Number.isInteger(numericId) || numericId < 1) return;
+    selectedResultKeys.clear();
+    pendingResultsDeleteAction = null;
+    if (deleteResultsConfirmBox) deleteResultsConfirmBox.hidden = true;
+    if (adminResultDetailPanel) adminResultDetailPanel.hidden = true;
+    if (selectAllResultsCheckbox) {
+      selectAllResultsCheckbox.checked = false;
+      selectAllResultsCheckbox.indeterminate = false;
+    }
+    if (resultsStatusFilter) resultsStatusFilter.value = '';
+    if (resultsSearchInput) resultsSearchInput.value = '';
+    setResultsSubView(numericId);
+    updateResultsBulkControls();
+    await loadAdminResults();
+  }
+
+  async function loadResultsOverviewOnly() {
+    try {
+      const response = await fetch('/api/admin/results/overview', {
+        method: 'GET',
+        credentials: 'same-origin',
+      });
+      if (response.status === 401) {
+        redirectToLogin();
+        return;
+      }
+      if (!response.ok) return;
+      const data = await response.json().catch(() => ({}));
+      if (data.overview) {
+        renderResultsOverview(data.overview);
+      }
+    } catch {
+      // ignore transient overview errors
+    }
+  }
+
   function populateResultsQuizFilter(quizzes) {
     if (!resultsQuizFilter) return;
     const quizList = Array.isArray(quizzes) ? quizzes : [];
-    const previousValue = resultsQuizFilter.value;
-    let targetValue = previousValue;
+    let targetValue = activeResultsQuizId ? String(activeResultsQuizId) : resultsQuizFilter.value;
 
     if (!hasInitializedResultsQuizFilter) {
       hasInitializedResultsQuizFilter = true;
       if (!targetValue) {
         const savedValue = getSavedResultsQuizFilterValue();
-        if (savedValue !== null) {
-          if (savedValue && quizList.some((q) => String(q.id) === savedValue)) {
-            targetValue = savedValue;
-          }
+        if (savedValue && quizList.some((q) => String(q.id) === savedValue)) {
+          targetValue = savedValue;
+          setResultsSubView(Number.parseInt(savedValue, 10));
         } else {
-          const quizzesWithResults = quizList.filter((q) => Number(q.attempt_count || 0) > 0);
-          if (quizzesWithResults.length === 1) {
-            targetValue = String(quizzesWithResults[0].id);
-          }
+          setResultsSubView(null);
         }
       }
     }
 
     if (targetValue && !quizList.some((q) => String(q.id) === targetValue)) {
       targetValue = '';
+      setResultsSubView(null);
     }
 
     resultsQuizFilter.replaceChildren();
 
-    const allOpt = document.createElement('option');
-    allOpt.value = '';
-    allOpt.textContent = 'All Quizzes';
-    resultsQuizFilter.appendChild(allOpt);
+    const placeholderOpt = document.createElement('option');
+    placeholderOpt.value = '';
+    placeholderOpt.textContent = 'Select a quiz...';
+    placeholderOpt.disabled = true;
+    placeholderOpt.hidden = true;
+    resultsQuizFilter.appendChild(placeholderOpt);
 
     quizList.forEach((quiz) => {
       const opt = document.createElement('option');
@@ -3518,91 +3613,149 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   function updateSelectedQuizBanner(quizzes) {
-    if (!selectedQuizResultsLabel) return;
-    const selectedId = resultsQuizFilter ? resultsQuizFilter.value : '';
-    if (!selectedId) {
-      selectedQuizResultsLabel.textContent = 'Showing results for: All Quizzes';
-      return;
+    const selectedId = activeResultsQuizId
+      ? String(activeResultsQuizId)
+      : resultsQuizFilter
+      ? resultsQuizFilter.value
+      : '';
+    const found = selectedId
+      ? (quizzes || []).find((q) => String(q.id) === String(selectedId))
+      : null;
+
+    if (selectedQuizResultsTitle) {
+      selectedQuizResultsTitle.textContent = found
+        ? found.title
+        : selectedId
+        ? `Quiz #${selectedId}`
+        : 'Quiz Results';
     }
-    const found = (quizzes || []).find((q) => String(q.id) === String(selectedId));
-    selectedQuizResultsLabel.textContent = found
-      ? `Showing results for: ${found.title}`
-      : `Showing results for Quiz #${selectedId}`;
+    if (selectedQuizResultsMeta) {
+      if (found) {
+        const attempted = Number(found.attempted_students_count || 0);
+        const submitted = Number(found.submitted_count || 0);
+        const cancelled = Number(found.cancelled_count || 0);
+        const inProgress = Number(found.active_attempt_count || 0);
+        selectedQuizResultsMeta.textContent = `Attempted: ${attempted} · Submitted: ${submitted} · Cancelled: ${cancelled} · In Progress: ${inProgress}`;
+      } else {
+        selectedQuizResultsMeta.textContent = '';
+      }
+    }
+    if (selectedQuizResultsLabel) {
+      selectedQuizResultsLabel.textContent = found
+        ? `Showing student results for: ${found.title}`
+        : selectedId
+        ? `Showing student results for: Quiz #${selectedId}`
+        : 'Select a quiz card to view results.';
+    }
+    if (selectedQuizReleaseBtn) {
+      if (!found) {
+        selectedQuizReleaseBtn.hidden = true;
+      } else {
+        const evaluatedCount = Number(found.evaluated_count || 0);
+        const released = Boolean(found.results_released);
+        selectedQuizReleaseBtn.hidden = false;
+        selectedQuizReleaseBtn.disabled = !released && evaluatedCount < 1;
+        selectedQuizReleaseBtn.className = released
+          ? 'btn btn-outline btn-sm'
+          : 'btn btn-primary btn-sm';
+        selectedQuizReleaseBtn.textContent = released
+          ? 'Revoke Release'
+          : evaluatedCount > 0
+          ? 'Release Results'
+          : 'No Evaluations Yet';
+      }
+    }
+  }
+
+  function formatQuizCardStatusBadge(statusVal) {
+    const badge = document.createElement('span');
+    if (statusVal === 'published') {
+      badge.className = 'status-badge status-badge-success';
+      badge.textContent = 'Published';
+    } else if (statusVal === 'closed') {
+      badge.className = 'status-badge status-badge-warning';
+      badge.textContent = 'Closed';
+    } else {
+      badge.className = 'status-badge status-badge-neutral';
+      badge.textContent = statusVal ? String(statusVal) : 'Draft';
+    }
+    return badge;
   }
 
   function renderQuizReleaseControls(quizzes) {
-    if (!adminQuizReleaseTableBody) return;
-    adminQuizReleaseTableBody.replaceChildren();
+    if (!adminQuizResultsCardGrid) return;
+    adminQuizResultsCardGrid.replaceChildren();
 
     if (!Array.isArray(quizzes) || quizzes.length === 0) {
-      const tr = document.createElement('tr');
-      const td = document.createElement('td');
-      td.colSpan = 7;
-      td.className = 'table-empty';
-      td.textContent = 'No quizzes found yet.';
-      tr.appendChild(td);
-      adminQuizReleaseTableBody.appendChild(tr);
+      const empty = document.createElement('div');
+      empty.className = 'table-empty';
+      empty.textContent = 'No quizzes found yet.';
+      adminQuizResultsCardGrid.appendChild(empty);
+      updateSelectedQuizBanner(quizzes);
       return;
     }
 
+    const fragment = document.createDocumentFragment();
     quizzes.forEach((quiz) => {
-      const tr = document.createElement('tr');
+      const card = document.createElement('article');
+      card.className = 'quiz-results-card';
+      card.setAttribute('data-quiz-id', String(quiz.id));
+
       const evaluatedCount = Number(quiz.evaluated_count || 0);
-      const submittedCount = Number(quiz.submitted_count ?? evaluatedCount);
+      const submittedCount = Number(quiz.submitted_count || 0);
       const cancelledCount = Number(quiz.cancelled_count || 0);
+      const inProgressCount = Number(quiz.active_attempt_count || 0);
       const attemptedStudents = Number(quiz.attempted_students_count || 0);
-      const registeredStudents = Number(quiz.total_registered_students || 0);
       const released = Boolean(quiz.results_released);
 
-      const tdTitle = document.createElement('td');
-      tdTitle.textContent = quiz.title;
+      const header = document.createElement('div');
+      header.className = 'quiz-results-card-header';
 
-      const tdStatus = document.createElement('td');
-      tdStatus.textContent = quiz.status;
+      const titleBtn = document.createElement('button');
+      titleBtn.type = 'button';
+      titleBtn.className = 'quiz-results-card-title-btn';
+      titleBtn.textContent = quiz.title;
+      titleBtn.addEventListener('click', () => openQuizResultsView(quiz.id));
 
-      const tdAssigned = document.createElement('td');
-      tdAssigned.textContent = registeredStudents > 0
-        ? `${attemptedStudents} / ${registeredStudents}`
-        : String(attemptedStudents);
-
-      const tdSubmitted = document.createElement('td');
-      tdSubmitted.textContent = String(submittedCount);
-
-      const tdCancelled = document.createElement('td');
-      tdCancelled.textContent = String(cancelledCount);
-
-      const tdRelease = document.createElement('td');
+      const badges = document.createElement('div');
+      badges.className = 'quiz-results-card-badges';
       const relBadge = document.createElement('span');
       relBadge.className = `status-badge ${
         released ? 'status-badge-success' : 'status-badge-warning'
       }`;
       relBadge.textContent = released ? 'Released' : 'Hidden';
-      tdRelease.appendChild(relBadge);
+      badges.append(formatQuizCardStatusBadge(quiz.status), relBadge);
+      header.append(titleBtn, badges);
 
-      const tdAction = document.createElement('td');
-      const btnWrap = document.createElement('div');
-      btnWrap.className = 'table-actions';
+      const metrics = document.createElement('div');
+      metrics.className = 'quiz-results-metrics';
+      [
+        { label: 'Total Attempted', value: attemptedStudents, metric: 'attempted' },
+        { label: 'Submitted', value: submittedCount, metric: 'submitted' },
+        { label: 'Cancelled', value: cancelledCount, metric: 'cancelled' },
+        { label: 'In Progress', value: inProgressCount, metric: 'in_progress' },
+      ].forEach((m) => {
+        const box = document.createElement('div');
+        box.className = 'quiz-results-metric';
+        box.setAttribute('data-metric', m.metric);
+        const lbl = document.createElement('span');
+        lbl.className = 'quiz-results-metric-label';
+        lbl.textContent = m.label;
+        const val = document.createElement('strong');
+        val.className = 'quiz-results-metric-value';
+        val.textContent = String(m.value);
+        box.append(lbl, val);
+        metrics.appendChild(box);
+      });
+
+      const actions = document.createElement('div');
+      actions.className = 'quiz-results-card-actions';
 
       const viewResultsBtn = document.createElement('button');
       viewResultsBtn.type = 'button';
-      viewResultsBtn.className = 'btn btn-outline btn-sm';
+      viewResultsBtn.className = 'btn btn-primary btn-sm';
       viewResultsBtn.textContent = 'View Results';
-      viewResultsBtn.addEventListener('click', async () => {
-        if (resultsQuizFilter) resultsQuizFilter.value = String(quiz.id);
-        saveResultsQuizFilterValue(String(quiz.id));
-        selectedResultKeys.clear();
-        pendingResultsDeleteAction = null;
-        if (deleteResultsConfirmBox) deleteResultsConfirmBox.hidden = true;
-        if (adminResultDetailPanel) adminResultDetailPanel.hidden = true;
-        if (selectAllResultsCheckbox) {
-          selectAllResultsCheckbox.checked = false;
-          selectAllResultsCheckbox.indeterminate = false;
-        }
-        updateSelectedQuizBanner(quizzes);
-        updateResultsBulkControls();
-        await loadAdminResults();
-      });
-      btnWrap.appendChild(viewResultsBtn);
+      viewResultsBtn.addEventListener('click', () => openQuizResultsView(quiz.id));
 
       const releaseBtn = document.createElement('button');
       releaseBtn.type = 'button';
@@ -3611,25 +3764,17 @@ document.addEventListener('DOMContentLoaded', async () => {
         releaseBtn.textContent = 'Revoke Release';
         releaseBtn.addEventListener('click', () => toggleQuizResultsRelease(quiz.id, false));
       } else {
-        releaseBtn.className = 'btn btn-primary btn-sm';
+        releaseBtn.className = 'btn btn-outline btn-sm';
         releaseBtn.textContent = evaluatedCount > 0 ? 'Release Results' : 'No Evaluations Yet';
         releaseBtn.disabled = evaluatedCount < 1;
         releaseBtn.addEventListener('click', () => toggleQuizResultsRelease(quiz.id, true));
       }
-      btnWrap.appendChild(releaseBtn);
-      tdAction.appendChild(btnWrap);
 
-      tr.append(
-        tdTitle,
-        tdStatus,
-        tdAssigned,
-        tdSubmitted,
-        tdCancelled,
-        tdRelease,
-        tdAction
-      );
-      adminQuizReleaseTableBody.appendChild(tr);
+      actions.append(viewResultsBtn, releaseBtn);
+      card.append(header, metrics, actions);
+      fragment.appendChild(card);
     });
+    adminQuizResultsCardGrid.appendChild(fragment);
     updateSelectedQuizBanner(quizzes);
   }
 
@@ -3655,7 +3800,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       'success',
       data.message || (released ? 'Results released.' : 'Result release revoked.')
     );
-    await Promise.all([loadAdminQuizzes(), loadAdminResults()]);
+    await loadAdminQuizzes();
+    if (activeResultsQuizId) {
+      await loadAdminResults({ preserveAlert: true });
+    } else {
+      await loadResultsOverviewOnly();
+    }
   }
 
   function formatAdminAttemptStatusBadge(statusVal) {
@@ -3855,7 +4005,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!Array.isArray(results) || results.length === 0) {
       const tr = document.createElement('tr');
       const td = document.createElement('td');
-      td.colSpan = 16;
+      td.colSpan = 15;
       td.className = 'table-empty';
       td.textContent = 'No attempts match the selected quiz or filter criteria.';
       tr.appendChild(td);
@@ -3905,9 +4055,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       const tdEmail = document.createElement('td');
       tdEmail.textContent = item.student_email || '-';
 
-      const tdQuiz = document.createElement('td');
-      tdQuiz.textContent = item.quiz_title || '-';
-
       const tdAttemptStatus = document.createElement('td');
       tdAttemptStatus.appendChild(formatAdminAttemptStatusBadge(item.attempt_status));
 
@@ -3938,7 +4085,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           : String(item.violation_count || 0);
 
       const tdSubmittedAt = document.createElement('td');
-      tdSubmittedAt.textContent = item.submitted_at || '-';
+      tdSubmittedAt.textContent = isInProgress ? '-' : formatResultDateTime(item.submitted_at);
 
       const tdRel = document.createElement('td');
       const relBadge = document.createElement('span');
@@ -3964,7 +4111,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         tdStudent,
         tdRoll,
         tdEmail,
-        tdQuiz,
         tdAttemptStatus,
         tdTotalQs,
         tdCorrect,
@@ -3989,12 +4135,23 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!preserveAlert) {
       clearBoxAlert(resultsAlert);
     }
+
+    const scopedQuizId =
+      activeResultsQuizId ||
+      (resultsQuizFilter && resultsQuizFilter.value
+        ? Number.parseInt(resultsQuizFilter.value, 10)
+        : null);
+    if (!Number.isInteger(scopedQuizId) || scopedQuizId < 1) {
+      cachedAdminResults = [];
+      renderAdminResultsRows([]);
+      if (adminResultsLoading) adminResultsLoading.hidden = true;
+      return;
+    }
+
     if (adminResultsLoading) adminResultsLoading.hidden = false;
 
     const queryParams = new URLSearchParams();
-    if (resultsQuizFilter && resultsQuizFilter.value) {
-      queryParams.set('quizId', resultsQuizFilter.value);
-    }
+    queryParams.set('quizId', String(scopedQuizId));
     if (resultsStatusFilter && resultsStatusFilter.value) {
       queryParams.set('status', resultsStatusFilter.value);
     }
@@ -4002,7 +4159,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       queryParams.set('search', resultsSearchInput.value.trim());
     }
     const qs = queryParams.toString();
-    const url = qs ? `/api/admin/results?${qs}` : '/api/admin/results';
+    const url = `/api/admin/results?${qs}`;
 
     try {
       const response = await fetch(url, {
@@ -4029,7 +4186,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         renderResultsOverview(data.overview);
       }
 
-      const results = data.results || [];
+      const results = (data.results || []).filter(
+        (r) => Number(r.quiz_id) === Number(scopedQuizId)
+      );
       cachedAdminResults = results;
       const visibleKeySet = new Set(
         results
@@ -4209,20 +4368,42 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (adminResultDetailPanel) adminResultDetailPanel.hidden = false;
   }
 
+  if (backToQuizzesBtn) {
+    backToQuizzesBtn.addEventListener('click', async () => {
+      clearBoxAlert(resultsAlert);
+      setResultsSubView(null);
+      await Promise.all([loadAdminQuizzes(), loadResultsOverviewOnly()]);
+    });
+  }
+
+  if (refreshQuizDirectoryBtn) {
+    refreshQuizDirectoryBtn.addEventListener('click', async () => {
+      clearBoxAlert(resultsAlert);
+      await Promise.all([loadAdminQuizzes(), loadResultsOverviewOnly()]);
+    });
+  }
+
+  if (selectedQuizReleaseBtn) {
+    selectedQuizReleaseBtn.addEventListener('click', async () => {
+      if (!activeResultsQuizId) return;
+      const quizObj = cachedAdminQuizzes.find(
+        (q) => Number(q.id) === Number(activeResultsQuizId)
+      );
+      if (!quizObj) return;
+      const nextReleased = !Boolean(quizObj.results_released);
+      await toggleQuizResultsRelease(quizObj.id, nextReleased);
+    });
+  }
+
   if (resultsQuizFilter) {
     resultsQuizFilter.addEventListener('change', async () => {
-      saveResultsQuizFilterValue(resultsQuizFilter.value);
-      selectedResultKeys.clear();
-      pendingResultsDeleteAction = null;
-      if (deleteResultsConfirmBox) deleteResultsConfirmBox.hidden = true;
-      if (adminResultDetailPanel) adminResultDetailPanel.hidden = true;
-      if (selectAllResultsCheckbox) {
-        selectAllResultsCheckbox.checked = false;
-        selectAllResultsCheckbox.indeterminate = false;
+      const nextId = Number.parseInt(resultsQuizFilter.value, 10);
+      if (!Number.isInteger(nextId) || nextId < 1) {
+        setResultsSubView(null);
+        await Promise.all([loadAdminQuizzes(), loadResultsOverviewOnly()]);
+        return;
       }
-      updateSelectedQuizBanner(cachedAdminQuizzes);
-      updateResultsBulkControls();
-      await Promise.all([loadAdminQuizzes(), loadAdminResults()]);
+      await openQuizResultsView(nextId);
     });
   }
 
@@ -4391,8 +4572,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   if (clearResultsFilterBtn) {
     clearResultsFilterBtn.addEventListener('click', async () => {
-      if (resultsQuizFilter) resultsQuizFilter.value = '';
-      saveResultsQuizFilterValue('');
       if (resultsStatusFilter) resultsStatusFilter.value = '';
       if (resultsSearchInput) resultsSearchInput.value = '';
       selectedResultKeys.clear();
@@ -4403,21 +4582,35 @@ document.addEventListener('DOMContentLoaded', async () => {
         selectAllResultsCheckbox.checked = false;
         selectAllResultsCheckbox.indeterminate = false;
       }
-      await Promise.all([loadAdminQuizzes(), loadAdminResults()]);
+      if (activeResultsQuizId) {
+        await Promise.all([loadAdminQuizzes(), loadAdminResults()]);
+      } else {
+        await Promise.all([loadAdminQuizzes(), loadResultsOverviewOnly()]);
+      }
     });
   }
 
   if (refreshResultsBtn) {
     refreshResultsBtn.addEventListener('click', async () => {
-      await Promise.all([loadAdminQuizzes(), loadAdminResults()]);
+      await loadAdminQuizzes();
+      if (activeResultsQuizId) {
+        await loadAdminResults();
+      } else {
+        await loadResultsOverviewOnly();
+      }
     });
   }
 
   if (exportResultsCsvBtn) {
     exportResultsCsvBtn.addEventListener('click', () => {
       const queryParams = new URLSearchParams();
-      if (resultsQuizFilter && resultsQuizFilter.value) {
-        queryParams.set('quizId', resultsQuizFilter.value);
+      const exportQuizId = activeResultsQuizId
+        ? String(activeResultsQuizId)
+        : resultsQuizFilter
+        ? resultsQuizFilter.value
+        : '';
+      if (exportQuizId) {
+        queryParams.set('quizId', exportQuizId);
       }
       if (resultsStatusFilter && resultsStatusFilter.value) {
         queryParams.set('status', resultsStatusFilter.value);
