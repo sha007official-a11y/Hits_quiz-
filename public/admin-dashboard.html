@@ -1239,19 +1239,12 @@
           <p id="adminResultsLoading" class="loading-text" hidden>Loading student results...</p>
 
           <div id="resultsBulkActionBar" class="bulk-action-bar">
-            <label class="checkbox-inline" style="font-size: 0.9rem;">
-              <input type="checkbox" id="selectAllResultsCheckbox" />
-              <span>Select All</span>
-            </label>
-            <span id="selectedResultsCountLabel" class="auth-helper-note">0 selected</span>
+            <span id="selectedResultsCountLabel" class="auth-helper-note">0 students selected</span>
             <span id="resultsDeleteScopeHint" class="auth-helper-note">
-              Select a specific quiz in the Quiz filter above to delete results.
+              Select student rows or use Select All in the table header to delete results.
             </span>
-            <button type="button" id="deleteSelectedResultsBtn" class="btn btn-danger btn-sm" disabled>
-              Delete Selected Results
-            </button>
-            <button type="button" id="deleteAllQuizResultsBtn" class="btn btn-danger btn-sm" disabled>
-              Delete All Results
+            <button type="button" id="deleteResultsBtn" class="btn btn-danger btn-sm" disabled>
+              Delete
             </button>
           </div>
 
@@ -1273,7 +1266,12 @@
             <table class="data-table">
               <thead>
                 <tr>
-                  <th style="width: 42px;">Select</th>
+                  <th style="width: 72px;">
+                    <label class="checkbox-inline" style="margin: 0; gap: 0.35rem; font-size: 0.85rem; font-weight: 600;">
+                      <input type="checkbox" id="selectAllResultsCheckbox" aria-label="Select All" />
+                      <span>All</span>
+                    </label>
+                  </th>
                   <th>Student</th>
                   <th>Roll Number</th>
                   <th>Email</th>

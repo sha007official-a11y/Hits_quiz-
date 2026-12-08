@@ -236,8 +236,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const selectAllResultsCheckbox = document.getElementById('selectAllResultsCheckbox');
   const selectedResultsCountLabel = document.getElementById('selectedResultsCountLabel');
   const resultsDeleteScopeHint = document.getElementById('resultsDeleteScopeHint');
-  const deleteSelectedResultsBtn = document.getElementById('deleteSelectedResultsBtn');
-  const deleteAllQuizResultsBtn = document.getElementById('deleteAllQuizResultsBtn');
+  const deleteResultsBtn = document.getElementById('deleteResultsBtn');
   const deleteResultsConfirmBox = document.getElementById('deleteResultsConfirmBox');
   const deleteResultsConfirmText = document.getElementById('deleteResultsConfirmText');
   const deleteResultsImpactWarning = document.getElementById('deleteResultsImpactWarning');
@@ -3748,9 +3747,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     ).length;
 
     const selectionSummary = getSelectedResultSelectionSummary(selectedQuiz);
+    const selectedCount = selectionSummary.selectedDistinctKeysCount;
 
     if (selectedResultsCountLabel) {
-      selectedResultsCountLabel.textContent = `${selectionSummary.selectedDistinctKeysCount} selected`;
+      selectedResultsCountLabel.textContent = `${selectedCount} ${
+        selectedCount === 1 ? 'student' : 'students'
+      } selected`;
     }
     if (selectAllResultsCheckbox) {
       selectAllResultsCheckbox.disabled = visibleKeys.length === 0 || isDeletingResults;
@@ -3765,13 +3767,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         cachedAdminResults.some((r) => Number(r.quiz_id) === Number(selectedQuiz.id))
       : false;
 
-    const canDeleteSelected =
+    const canDelete =
       !isDeletingResults &&
       Boolean(selectionSummary.targetQuizForSelected) &&
       selectionSummary.selectedStudentIdsForTarget.length > 0 &&
       (hasSpecificQuiz || selectionSummary.selectedQuizIds.size === 1);
-
-    const canDeleteAll = !isDeletingResults && hasSpecificQuiz && quizHasAttempts;
 
     if (resultsDeleteScopeHint) {
       if (hasSpecificQuiz) {
@@ -3782,63 +3782,22 @@ document.addEventListener('DOMContentLoaded', async () => {
         resultsDeleteScopeHint.textContent =
           'Selected rows span multiple quizzes. Select a specific quiz above, or select students from one quiz only.';
       } else if (selectionSummary.targetQuizForSelected) {
-        resultsDeleteScopeHint.textContent = `Target quiz (from selection): "${selectionSummary.targetQuizForSelected.title}". Choose a quiz above to enable Delete All Results.`;
+        resultsDeleteScopeHint.textContent = `Target quiz: "${selectionSummary.targetQuizForSelected.title}"`;
       } else {
         resultsDeleteScopeHint.textContent =
-          'Select a specific quiz above to delete all results, or select student row(s) from a quiz to delete selected results.';
+          'Select student rows or use Select All in the table header to delete results.';
       }
     }
-    if (deleteSelectedResultsBtn) {
-      deleteSelectedResultsBtn.disabled = !canDeleteSelected;
-    }
-    if (deleteAllQuizResultsBtn) {
-      deleteAllQuizResultsBtn.disabled = !canDeleteAll;
+    if (deleteResultsBtn) {
+      deleteResultsBtn.disabled = !canDelete;
     }
   }
 
-  function openDeleteResultsConfirmation(mode) {
+  function openDeleteResultsConfirmation() {
     clearBoxAlert(resultsAlert);
     const selectedQuiz = getSelectedResultsQuizObj();
-
-    if (mode === 'all') {
-      if (!selectedQuiz) {
-        setBoxAlert(
-          resultsAlert,
-          'error',
-          'Please select a specific quiz first before deleting all results.'
-        );
-        return;
-      }
-      const quizVisibleRows = cachedAdminResults.filter(
-        (r) => Number(r.quiz_id) === Number(selectedQuiz.id)
-      );
-      const attemptCount = Number(selectedQuiz.attempt_count || quizVisibleRows.length || 0);
-      const studentCount = Number(
-        selectedQuiz.attempted_students_count ||
-          new Set(quizVisibleRows.map((r) => r.student_id)).size ||
-          0
-      );
-      if (attemptCount < 1) {
-        setBoxAlert(resultsAlert, 'error', `No results or attempts exist for "${selectedQuiz.title}".`);
-        return;
-      }
-      pendingResultsDeleteAction = {
-        mode: 'all',
-        quizId: selectedQuiz.id,
-        quizTitle: selectedQuiz.title,
-      };
-      if (deleteResultsConfirmText) {
-        deleteResultsConfirmText.textContent = `Delete ALL results for "${selectedQuiz.title}"? This will remove ${attemptCount} attempt/result record(s) across ${studentCount} student(s).`;
-      }
-      if (deleteResultsImpactWarning) {
-        deleteResultsImpactWarning.textContent =
-          'The quiz itself, Question Bank, student accounts/roster, and results for all other quizzes will remain untouched.';
-      }
-      if (deleteResultsConfirmBox) deleteResultsConfirmBox.hidden = false;
-      return;
-    }
-
     const selectionSummary = getSelectedResultSelectionSummary(selectedQuiz);
+
     if (!selectedQuiz && selectionSummary.selectedQuizIds.size > 1) {
       setBoxAlert(
         resultsAlert,
@@ -3874,13 +3833,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     pendingResultsDeleteAction = {
-      mode: 'selected',
       quizId: targetQuiz.id,
       quizTitle: targetQuiz.title,
       studentIds: selectedIds,
     };
     if (deleteResultsConfirmText) {
-      deleteResultsConfirmText.textContent = `Delete results for ${selectedIds.length} selected student(s) (${matchingRows.length} attempt/result record(s)) in "${targetQuiz.title}"?`;
+      const studentLabel = selectedIds.length === 1 ? 'student' : 'students';
+      deleteResultsConfirmText.textContent = `Delete results for ${selectedIds.length} ${studentLabel} (${matchingRows.length} attempt/result record(s)) in "${targetQuiz.title}"?`;
     }
     if (deleteResultsImpactWarning) {
       deleteResultsImpactWarning.textContent =
@@ -4024,10 +3983,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     updateResultsBulkControls();
   }
 
-  async function loadAdminResults() {
+  async function loadAdminResults({ preserveAlert = false } = {}) {
     if (!adminResultsTableBody) return;
     const requestSeq = ++resultsFetchSequence;
-    clearBoxAlert(resultsAlert);
+    if (!preserveAlert) {
+      clearBoxAlert(resultsAlert);
+    }
     if (adminResultsLoading) adminResultsLoading.hidden = false;
 
     const queryParams = new URLSearchParams();
@@ -4285,16 +4246,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  if (deleteSelectedResultsBtn) {
-    deleteSelectedResultsBtn.addEventListener('click', () =>
-      openDeleteResultsConfirmation('selected')
-    );
-  }
-
-  if (deleteAllQuizResultsBtn) {
-    deleteAllQuizResultsBtn.addEventListener('click', () =>
-      openDeleteResultsConfirmation('all')
-    );
+  if (deleteResultsBtn) {
+    deleteResultsBtn.addEventListener('click', () => openDeleteResultsConfirmation());
   }
 
   if (cancelDeleteResultsBtn) {
@@ -4317,20 +4270,12 @@ document.addEventListener('DOMContentLoaded', async () => {
 
       try {
         const action = pendingResultsDeleteAction;
-        const url =
-          action.mode === 'all'
-            ? `/api/admin/results/quiz/${action.quizId}`
-            : `/api/admin/results/quiz/${action.quizId}/selected`;
-        const fetchOptions = {
+        const response = await fetch(`/api/admin/results/quiz/${action.quizId}/selected`, {
           method: 'DELETE',
           credentials: 'same-origin',
-        };
-        if (action.mode === 'selected') {
-          fetchOptions.headers = { 'Content-Type': 'application/json' };
-          fetchOptions.body = JSON.stringify({ student_ids: action.studentIds });
-        }
-
-        const response = await fetch(url, fetchOptions);
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ student_ids: action.studentIds }),
+        });
         if (response.status === 401) {
           redirectToLogin();
           return;
@@ -4345,80 +4290,61 @@ document.addEventListener('DOMContentLoaded', async () => {
         pendingResultsDeleteAction = null;
         if (deleteResultsConfirmBox) deleteResultsConfirmBox.hidden = true;
         if (adminResultDetailPanel) adminResultDetailPanel.hidden = true;
-
-        // Immediately update results table, quiz release counts, and overview cards without full dashboard reloads
-        if (action.mode === 'all') {
-          cachedAdminResults = cachedAdminResults.filter(
-            (r) => Number(r.quiz_id) !== Number(action.quizId)
-          );
-          cachedAdminQuizzes = cachedAdminQuizzes.map((q) =>
-            Number(q.id) === Number(action.quizId)
-              ? {
-                  ...q,
-                  attempt_count: 0,
-                  active_attempt_count: 0,
-                  submitted_count: 0,
-                  cancelled_count: 0,
-                  evaluated_count: 0,
-                  attempted_students_count: 0,
-                  results_released: 0,
-                }
-              : q
-          );
-        } else {
-          const deletedStudentSet = new Set((action.studentIds || []).map(Number));
-          cachedAdminResults = cachedAdminResults.filter(
-            (r) =>
-              !(
-                Number(r.quiz_id) === Number(action.quizId) &&
-                deletedStudentSet.has(Number(r.student_id))
-              )
-          );
-          const remainingForQuiz = cachedAdminResults.filter(
-            (r) => Number(r.quiz_id) === Number(action.quizId)
-          );
-          const deletedAttemptsNum = Number(data.deleted_attempts || 0);
-          const deletedResultsNum = Number(data.deleted_results || 0);
-          const deletedStudentsNum = Number(data.deleted_students || 0);
-          const hasTableSubFilter = Boolean(
-            (resultsStatusFilter && resultsStatusFilter.value) ||
-              (resultsSearchInput && resultsSearchInput.value.trim())
-          );
-          cachedAdminQuizzes = cachedAdminQuizzes.map((q) => {
-            if (Number(q.id) !== Number(action.quizId)) return q;
-            const nextAttempts = Math.max(0, Number(q.attempt_count || 0) - deletedAttemptsNum);
-            const nextEvaluated = Math.max(0, Number(q.evaluated_count || 0) - deletedResultsNum);
-            const nextStudents = Math.max(
-              0,
-              Number(q.attempted_students_count || 0) - deletedStudentsNum
-            );
-            return {
-              ...q,
-              attempt_count: nextAttempts,
-              evaluated_count: nextEvaluated,
-              attempted_students_count: nextStudents,
-              results_released: nextEvaluated === 0 ? 0 : q.results_released,
-              submitted_count: hasTableSubFilter
-                ? q.submitted_count
-                : Math.max(
-                    0,
-                    remainingForQuiz.filter(
-                      (r) =>
-                        r.attempt_status === 'submitted' || r.attempt_status === 'auto_submitted'
-                    ).length
-                  ),
-              cancelled_count: hasTableSubFilter
-                ? q.cancelled_count
-                : Math.max(
-                    0,
-                    remainingForQuiz.filter((r) => r.attempt_status === 'cancelled').length
-                  ),
-            };
-          });
-          if (hasTableSubFilter) {
-            loadAdminQuizzes().catch(() => {});
-          }
+        if (selectAllResultsCheckbox) {
+          selectAllResultsCheckbox.checked = false;
+          selectAllResultsCheckbox.indeterminate = false;
         }
+
+        // Immediately update results table, quiz release counts, and overview cards, then refresh from server
+        const deletedStudentSet = new Set((action.studentIds || []).map(Number));
+        cachedAdminResults = cachedAdminResults.filter(
+          (r) =>
+            !(
+              Number(r.quiz_id) === Number(action.quizId) &&
+              deletedStudentSet.has(Number(r.student_id))
+            )
+        );
+        const remainingForQuiz = cachedAdminResults.filter(
+          (r) => Number(r.quiz_id) === Number(action.quizId)
+        );
+        const deletedAttemptsNum = Number(data.deleted_attempts || 0);
+        const deletedResultsNum = Number(data.deleted_results || 0);
+        const deletedStudentsNum = Number(data.deleted_students || 0);
+        const hasTableSubFilter = Boolean(
+          (resultsStatusFilter && resultsStatusFilter.value) ||
+            (resultsSearchInput && resultsSearchInput.value.trim())
+        );
+        cachedAdminQuizzes = cachedAdminQuizzes.map((q) => {
+          if (Number(q.id) !== Number(action.quizId)) return q;
+          const nextAttempts = Math.max(0, Number(q.attempt_count || 0) - deletedAttemptsNum);
+          const nextEvaluated = Math.max(0, Number(q.evaluated_count || 0) - deletedResultsNum);
+          const nextStudents = Math.max(
+            0,
+            Number(q.attempted_students_count || 0) - deletedStudentsNum
+          );
+          return {
+            ...q,
+            attempt_count: nextAttempts,
+            evaluated_count: nextEvaluated,
+            attempted_students_count: nextStudents,
+            results_released: nextEvaluated === 0 ? 0 : q.results_released,
+            submitted_count: hasTableSubFilter
+              ? q.submitted_count
+              : Math.max(
+                  0,
+                  remainingForQuiz.filter(
+                    (r) =>
+                      r.attempt_status === 'submitted' || r.attempt_status === 'auto_submitted'
+                  ).length
+                ),
+            cancelled_count: hasTableSubFilter
+              ? q.cancelled_count
+              : Math.max(
+                  0,
+                  remainingForQuiz.filter((r) => r.attempt_status === 'cancelled').length
+                ),
+          };
+        });
 
         if (data.overview) {
           renderResultsOverview(data.overview);
@@ -4429,6 +4355,11 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         const successMessage = data.message || 'Results deleted successfully.';
         setBoxAlert(resultsAlert, 'success', successMessage);
+
+        await loadAdminResults({ preserveAlert: true });
+        if (hasTableSubFilter) {
+          loadAdminQuizzes().catch(() => {});
+        }
       } catch {
         setBoxAlert(resultsAlert, 'error', 'Network error while deleting results.');
       } finally {
@@ -4468,6 +4399,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       pendingResultsDeleteAction = null;
       if (deleteResultsConfirmBox) deleteResultsConfirmBox.hidden = true;
       if (adminResultDetailPanel) adminResultDetailPanel.hidden = true;
+      if (selectAllResultsCheckbox) {
+        selectAllResultsCheckbox.checked = false;
+        selectAllResultsCheckbox.indeterminate = false;
+      }
       await Promise.all([loadAdminQuizzes(), loadAdminResults()]);
     });
   }
